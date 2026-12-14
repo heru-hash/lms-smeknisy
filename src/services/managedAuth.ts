@@ -1,0 +1,281 @@
+import { auth } from '../firebase';
+import type { CloudRole, CloudUserProfile, SchoolMajor } from './firestoreLms';
+
+export interface ManagedUserItem {
+  id: string;
+  username: string;
+  displayName: string;
+  role: CloudRole;
+  className: string;
+  major: SchoolMajor;
+  nisnOrNip: string;
+  active: boolean;
+  mustChangePassword: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface ManagedSessionProfile extends CloudUserProfile {
+  authType: 'managed' | 'google';
+  username: string;
+  nisnOrNip: string;
+  mustChangePassword: boolean;
+}
+
+// Strict security policy: keep server-issued session tokens exclusively in JS memory.
+// Never store tokens or passwords in localStorage or sessionStorage.
+let memoryManagedToken: string | null = null;
+let memoryManagedUser: ManagedSessionProfile | null = null;
+
+export function getManagedSessionToken(): string | null {
+  return memoryManagedToken;
+}
+
+export function getManagedSessionUser(): ManagedSessionProfile | null {
+  return memoryManagedUser;
+}
+
+export function setManagedSession(token: string | null, user: ManagedSessionProfile | null): void {
+  memoryManagedToken = token;
+  memoryManagedUser = user;
+}
+
+export function clearManagedSession(): void {
+  memoryManagedToken = null;
+  memoryManagedUser = null;
+}
+
+export async function getActiveBearerToken(): Promise<string | null> {
+  if (auth.currentUser) {
+    try {
+      return await auth.currentUser.getIdToken();
+    } catch {
+      return memoryManagedToken;
+    }
+  }
+  return memoryManagedToken;
+}
+
+async function getAdminAuthHeaders(): Promise<Record<string, string>> {
+  const token = await getActiveBearerToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function toSessionProfile(u: ManagedUserItem): ManagedSessionProfile {
+  return {
+    authType: 'managed',
+    uid: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    role: u.role,
+    className: u.className,
+    major: u.major,
+    nisnOrNip: u.nisnOrNip,
+    email: u.username.includes('@') ? u.username : `${u.username}@smkn1sidayu.sch.id`,
+    mustChangePassword: u.mustChangePassword,
+  };
+}
+
+export async function fetchBootstrapStatus(): Promise<{ needsBootstrap: boolean }> {
+  const res = await fetch('/api/auth/bootstrap-status');
+  if (!res.ok) {
+    return { needsBootstrap: false };
+  }
+  return (await res.json()) as { needsBootstrap: boolean };
+}
+
+export async function bootstrapFirstAdmin(input: {
+  username: string;
+  displayName: string;
+  password: string;
+}): Promise<ManagedSessionProfile> {
+  const res = await fetch('/api/auth/bootstrap-admin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as {
+    token?: string;
+    user?: ManagedUserItem;
+    error?: string;
+  };
+  if (!res.ok || !data.token || !data.user) {
+    throw new Error(data.error || 'Gagal menyiapkan akun Admin awal.');
+  }
+  const profile = toSessionProfile(data.user);
+  setManagedSession(data.token, profile);
+  return profile;
+}
+
+export async function loginManagedAccount(
+  username: string,
+  password: string
+): Promise<ManagedSessionProfile> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const data = (await res.json()) as {
+    token?: string;
+    user?: ManagedUserItem;
+    error?: string;
+  };
+  if (!res.ok || !data.token || !data.user) {
+    throw new Error(data.error || 'Username/NISN/NIP atau kata sandi tidak valid.');
+  }
+  const profile = toSessionProfile(data.user);
+  setManagedSession(data.token, profile);
+  return profile;
+}
+
+export async function logoutManagedAccount(): Promise<void> {
+  const token = memoryManagedToken;
+  clearManagedSession();
+  if (!token) return;
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch {
+    // Abaikan error jaringan saat logout
+  }
+}
+
+export async function changeManagedPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<ManagedSessionProfile> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch('/api/auth/change-password', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  const data = (await res.json()) as {
+    token?: string;
+    user?: ManagedUserItem;
+    error?: string;
+  };
+  if (!res.ok || !data.token || !data.user) {
+    throw new Error(data.error || 'Gagal memperbarui kata sandi.');
+  }
+  const profile = toSessionProfile(data.user);
+  setManagedSession(data.token, profile);
+  return profile;
+}
+
+// ===========================================================================
+// ADMIN USER & ROLE MANAGEMENT API CLIENT
+// ===========================================================================
+export async function listManagedUsersAdmin(): Promise<ManagedUserItem[]> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch('/api/admin/users', { headers });
+  const data = (await res.json()) as { users?: ManagedUserItem[]; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengambil daftar pengguna sekolah.');
+  }
+  return data.users || [];
+}
+
+export async function createManagedUserAdmin(input: {
+  username: string;
+  displayName: string;
+  role: CloudRole;
+  className: string;
+  major: SchoolMajor;
+  nisnOrNip: string;
+  password: string;
+  mustChangePassword: boolean;
+}): Promise<ManagedUserItem> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch('/api/admin/users', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  if (!res.ok || !data.user) {
+    throw new Error(data.error || 'Gagal membuat akun pengguna baru.');
+  }
+  return data.user;
+}
+
+export async function updateManagedUserAdmin(
+  id: string,
+  updates: {
+    displayName?: string;
+    role?: CloudRole;
+    className?: string;
+    major?: SchoolMajor;
+    nisnOrNip?: string;
+    active?: boolean;
+  }
+): Promise<ManagedUserItem> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(updates),
+  });
+  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  if (!res.ok || !data.user) {
+    throw new Error(data.error || 'Gagal memperbarui data pengguna.');
+  }
+  return data.user;
+}
+
+export async function resetManagedUserPasswordAdmin(
+  id: string,
+  newPassword: string,
+  mustChangePassword = true
+): Promise<ManagedUserItem> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(id)}/reset-password`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ newPassword, mustChangePassword }),
+  });
+  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  if (!res.ok || !data.user) {
+    throw new Error(data.error || 'Gagal mengatur ulang kata sandi pengguna.');
+  }
+  return data.user;
+}
+
+export async function deleteManagedUserAdmin(id: string): Promise<void> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  const data = (await res.json()) as { deleted?: boolean; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menghapus akun pengguna.');
+  }
+}
+
+export async function restoreManagedUserAdmin(id: string): Promise<ManagedUserItem> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+    headers,
+  });
+  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  if (!res.ok || !data.user) {
+    throw new Error(data.error || 'Gagal memulihkan akun pengguna.');
+  }
+  return data.user;
+}

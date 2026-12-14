@@ -1,0 +1,279 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public school profile and verified role for a signed-in user (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Siswa", "Guru", "Wali Kelas", "Kepala Sekolah", "Admin"] },
+        "className": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "major": { "type": "string", "enum": ["TKJ", "TKR", "TITL", "APHPi", "UMUM"] },
+        "disabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "className", "major", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Restricted PII profile containing email and NISN/NIP, readable only by owner or admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "nisnOrNip": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "nisnOrNip", "updatedAt"]
+    },
+    "ClassRoom": {
+      "title": "ClassRoom",
+      "description": "Vocational class / subject room at SMKN 1 Sidayu.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "teacherName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "teacherId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "major": { "type": "string", "enum": ["TKJ", "TKR", "TITL", "APHPi", "UMUM"] },
+        "joinCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "modulesCount": { "type": "integer" },
+        "studentsCount": { "type": "integer" },
+        "progress": { "type": "integer" },
+        "description": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "teacherName", "teacherId", "className", "major", "joinCode", "modulesCount", "studentsCount", "progress", "description", "createdAt", "updatedAt"]
+    },
+    "ClassEnrollment": {
+      "title": "ClassEnrollment",
+      "description": "Per-student enrollment record stored as a subcollection to support 1000+ students.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "studentName", "classId", "joinedAt"]
+    },
+    "CourseMaterial": {
+      "title": "CourseMaterial",
+      "description": "Lesson material metadata and Google Drive/cloud file reference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileType": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "sizeLabel": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "driveUrl": { "type": "string", "maxLength": 500 },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "name", "fileType", "sizeLabel", "uploadedBy", "authorId", "dateLabel", "createdAt", "updatedAt"]
+    },
+    "ChannelPost": {
+      "title": "ChannelPost",
+      "description": "Class discussion or announcement post in a Teams channel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "postKind": { "type": "string", "enum": ["discussion", "announcement"] },
+        "announcementTitle": { "type": "string", "maxLength": 160 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorRole": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "attachmentName": { "type": "string", "maxLength": 200 },
+        "driveUrl": { "type": "string", "maxLength": 500 },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "channel", "postKind", "authorName", "authorRole", "authorId", "content", "likesCount", "createdAt", "updatedAt"]
+    },
+    "PostReply": {
+      "title": "PostReply",
+      "description": "Reply to a class discussion post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "authorName", "authorId", "text", "createdAt"]
+    },
+    "AssessmentTask": {
+      "title": "AssessmentTask",
+      "description": "Assignment or AKM CBT quiz metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "courseName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "taskType": { "type": "string", "enum": ["quiz", "assignment"] },
+        "dueLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pointsLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["Draf", "Terbit"] },
+        "instructions": { "type": "string", "maxLength": 2000 },
+        "attachmentName": { "type": "string", "maxLength": 200 },
+        "driveUrl": { "type": "string", "maxLength": 500 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "courseName", "taskType", "dueLabel", "pointsLabel", "status", "authorId", "createdAt", "updatedAt"]
+    },
+    "StudentGrade": {
+      "title": "StudentGrade",
+      "description": "Student grade record for CBT AKM or practical assignment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nisn": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "courseName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "quizTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "tugasScore": { "type": "number" },
+        "kuisScore": { "type": "number" },
+        "praktikScore": { "type": "number" },
+        "avgScore": { "type": "number" },
+        "statusLulus": { "type": "string", "enum": ["TUNTAS", "REMIDI"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentUid", "studentName", "nisn", "courseName", "quizTitle", "tugasScore", "kuisScore", "praktikScore", "avgScore", "statusLulus", "createdAt", "updatedAt"]
+    },
+    "PklJournalEntry": {
+      "title": "PklJournalEntry",
+      "description": "Formal daily internship (PKL) journal entry written by Murid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nisn": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "date": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "dayNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "timeIn": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "timeOut": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "division": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "attendance": { "type": "string", "enum": ["Hadir", "Izin", "Sakit"] },
+        "activities": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "tools": { "type": "string", "maxLength": 500 },
+        "competency": { "type": "string", "maxLength": 1000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "driveUrl": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Tercatat", "Terverifikasi Pembimbing"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentUid", "studentName", "nisn", "className", "companyName", "date", "dayNumber", "timeIn", "timeOut", "division", "attendance", "activities", "status", "createdAt", "updatedAt"]
+    },
+    "ReflectionJournalEntry": {
+      "title": "ReflectionJournalEntry",
+      "description": "Formal student reflection journal entry supporting Segitiga Refleksi, Metode KULKAS, 4F, What/SoWhat/NowWhat, and DEAL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "date": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "contextType": { "type": "string", "enum": ["Pembelajaran Kelas", "Kegiatan PKL"] },
+        "methodId": { "type": "string", "enum": ["segitiga", "kulkas", "4f", "what_so_now", "deal"] },
+        "answers": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentUid", "studentName", "className", "date", "subject", "contextType", "methodId", "answers", "createdAt", "updatedAt"]
+    },
+    "WorkspaceConfig": {
+      "title": "WorkspaceConfig",
+      "description": "Non-secret Google Workspace integration metadata (Spreadsheet ID/URL and Drive folder ID).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "spreadsheetId": { "type": "string", "maxLength": 160 },
+        "spreadsheetTitle": { "type": "string", "maxLength": 200 },
+        "spreadsheetUrl": { "type": "string", "maxLength": 500 },
+        "driveFolderId": { "type": "string", "maxLength": 160 },
+        "driveFolderName": { "type": "string", "maxLength": 160 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Trusted administrator lookup documents."
+    },
+    "/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII school profiles for authenticated users."
+    },
+    "/userPrivate/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only PII documents (email, NISN/NIP)."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassRoom" },
+      "description": "Vocational courses and Teams-style class rooms."
+    },
+    "/classes/{classId}/enrollments/{studentUid}": {
+      "schema": { "$ref": "#/entities/ClassEnrollment" },
+      "description": "Per-student class membership records."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/CourseMaterial" },
+      "description": "Course material metadata and optional Google Drive links."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/ChannelPost" },
+      "description": "Class channel posts and announcements."
+    },
+    "/posts/{postId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/PostReply" },
+      "description": "Threaded replies to channel posts."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AssessmentTask" },
+      "description": "Assignments and AKM CBT quizzes."
+    },
+    "/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/StudentGrade" },
+      "description": "Student evaluation and AKM CBT scores."
+    },
+    "/pklJournals/{entryId}": {
+      "schema": { "$ref": "#/entities/PklJournalEntry" },
+      "description": "Daily PKL internship journal entries."
+    },
+    "/reflectionJournals/{entryId}": {
+      "schema": { "$ref": "#/entities/ReflectionJournalEntry" },
+      "description": "Formal student reflection journal entries."
+    },
+    "/schoolConfig/{configId}": {
+      "schema": { "$ref": "#/entities/WorkspaceConfig" },
+      "description": "Shared Google Workspace Spreadsheet and Drive folder configuration (no tokens or secrets)."
+    }
+  }
+}
