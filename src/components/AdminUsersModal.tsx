@@ -80,6 +80,8 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   onClose,
   currentUser,
 }) => {
+  const { registerDeletedItem } = useToast();
+  const [lastDeletedUser, setLastDeletedUser] = useState<ManagedUserItem | null>(null);
   const [activeTab, setActiveTab] = useState<'managed' | 'google'>('managed');
   const [managedUsers, setManagedUsers] = useState<ManagedUserItem[]>([]);
   const [googleUsers, setGoogleUsers] = useState<CloudUserProfile[]>([]);
@@ -267,9 +269,6 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
       setIsSubmitting(false);
     }
   };
-
-  const { registerDeletedItem } = useToast();
-  const [lastDeletedUser, setLastDeletedUser] = useState<ManagedUserItem | null>(null);
 
   const handleRestoreDeletedUser = async (deletedUser: ManagedUserItem) => {
     const restored = await restoreManagedUserAdmin(deletedUser.id);
