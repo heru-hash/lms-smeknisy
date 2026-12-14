@@ -55,56 +55,65 @@ export interface MajorDefinition {
   subjects: string[];
 }
 
+export const STANDARD_SMK_SUBJECTS: string[] = [
+  'Pendidikan Agama dan Budi Pekerti',
+  'Pendidikan Pancasila',
+  'Bahasa Indonesia',
+  'Pendidikan Jasmani, Olahraga, dan Kesehatan',
+  'Sejarah',
+  'Seni Budaya',
+  'Bahasa Jawa',
+  'Matematika',
+  'Bahasa Inggris',
+  'Informatika',
+  'Projek Ilmu Pengetahuan Alam dan Sosial',
+  'Dasar-dasar Program Keahlian',
+  'Mata Pelajaran Konsentrasi Keahlian',
+  'Kreativitas, Inovasi, dan Kewirausahaan',
+  'Mata Pelajaran Pilihan',
+  'Bimbingan Konseling',
+  'Koding dan Kecerdasan Artifisial',
+];
+
 export const SMKN1_SIDAYU_MAJORS: MajorDefinition[] = [
   {
     code: 'TKR',
     name: 'TKR (Teknik Kendaraan Ringan)',
     fullName: 'Teknik Kendaraan Ringan',
     defaultColor: 'bg-[#F59E0B]',
-    subjects: [
-      'Pemeliharaan Mesin Kendaraan Ringan (PMKR)',
-      'Pemeliharaan Kelistrikan Kendaraan Ringan (PKKR)',
-      'Pemeliharaan Sasis & Pemindah Tenaga (PSPT)',
-      'Teknologi Dasar Otomotif (TDO)',
-    ],
+    subjects: STANDARD_SMK_SUBJECTS,
   },
   {
     code: 'TITL',
     name: 'TITL (Teknik Instalasi Tenaga Listrik)',
     fullName: 'Teknik Instalasi Tenaga Listrik',
     defaultColor: 'bg-[#0EA5E9]',
-    subjects: [
-      'Instalasi Penerangan Listrik (IPL)',
-      'Instalasi Tenaga Listrik (ITL)',
-      'Instalasi Motor Listrik (IML)',
-      'Dasar Listrik dan Elektronika (DLE)',
-    ],
+    subjects: STANDARD_SMK_SUBJECTS,
   },
   {
     code: 'APHPi',
     name: 'APHPi (Agribisnis Pengolahan Hasil Perikanan)',
     fullName: 'Agribisnis Pengolahan Hasil Perikanan',
     defaultColor: 'bg-[#10B981]',
-    subjects: [
-      'Dasar Penanganan & Pengolahan Hasil Perikanan',
-      'Produksi Olahan Hasil Perikanan Tradisional',
-      'Produksi Olahan Hasil Perikanan Modern',
-      'Pengujian Mutu & Keamanan Pangan Perikanan',
-    ],
+    subjects: STANDARD_SMK_SUBJECTS,
   },
   {
     code: 'TKJ',
     name: 'TKJ (Teknik Komputer dan Jaringan)',
     fullName: 'Teknik Komputer dan Jaringan',
     defaultColor: 'bg-[#4F46E5]',
-    subjects: [
-      'Pemrograman Web & Perangkat Bergerak',
-      'Administrasi Infrastruktur Jaringan (AIJ)',
-      'Administrasi Sistem Jaringan (ASJ)',
-      'Teknologi Layanan Jaringan (TLJ)',
-    ],
+    subjects: STANDARD_SMK_SUBJECTS,
+  },
+  {
+    code: 'UMUM',
+    name: 'UMUM (Umum / Lintas Jurusan)',
+    fullName: 'Umum / Lintas Jurusan',
+    defaultColor: 'bg-[#059669]',
+    subjects: STANDARD_SMK_SUBJECTS,
   },
 ];
+
+const MANUAL_SUBJECT_VALUE = '__MANUAL__';
 
 export const CreateClassModal: React.FC<CreateClassModalProps> = ({
   isOpen,
@@ -119,7 +128,9 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
 
   // Create form state
   const [majorCode, setMajorCode] = useState('TKJ');
-  const [subject, setSubject] = useState('Pemrograman Web & Perangkat Bergerak');
+  const [subject, setSubject] = useState(STANDARD_SMK_SUBJECTS[0]);
+  const [isManualSubject, setIsManualSubject] = useState(false);
+  const [manualSubject, setManualSubject] = useState('');
   const [className, setClassName] = useState('X TKJ 3');
   const [teacherName, setTeacherName] = useState(
     activeRole === 'Guru' ? 'Wahyu Wibowo, S.Pd.' : 'Guru Pengampu SMKN 1 Sidayu'
@@ -152,15 +163,18 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
     setMajorCode(code);
     const maj = SMKN1_SIDAYU_MAJORS.find((m) => m.code === code);
     if (maj) {
-      setSubject(maj.subjects[0]);
-      setClassName(`X ${maj.code} 1`);
+      if (!isManualSubject && !maj.subjects.includes(subject)) {
+        setSubject(maj.subjects[0]);
+      }
+      setClassName(maj.code === 'UMUM' ? 'X Semua Jurusan' : `X ${maj.code} 1`);
       setClassCode(`SMK-${maj.code}-${Math.floor(1000 + Math.random() * 9000)}`);
     }
   };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!className.trim()) return;
+    const resolvedSubject = isManualSubject ? manualSubject.trim() : subject.trim();
+    if (!className.trim() || !resolvedSubject) return;
 
     const newClass: ClassItem = {
       id: `class-${Date.now()}`,
@@ -171,7 +185,7 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
       initials: getInitials(className),
       code: classCode,
       department: majorCode,
-      subject: subject.trim(),
+      subject: resolvedSubject,
       channels: [
         { id: 'general', name: 'Diskusi', unread: false },
         { id: 'materi', name: 'Materi', unread: false },
@@ -425,20 +439,57 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Mata Pelajaran
-                  </label>
-                  <select
-                    value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
-                    className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl bg-white"
-                  >
-                    {selectedMajor.subjects.map((sub) => (
-                      <option key={sub} value={sub}>
-                        {sub}
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Mata Pelajaran
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsManualSubject((prev) => !prev);
+                        if (!isManualSubject && !manualSubject.trim()) {
+                          setManualSubject('');
+                        }
+                      }}
+                      className="text-xs font-semibold text-[#047857] hover:underline cursor-pointer"
+                    >
+                      {isManualSubject ? 'Pilih dari Daftar Mapel' : '+ Buat Manual'}
+                    </button>
+                  </div>
+
+                  {isManualSubject ? (
+                    <input
+                      type="text"
+                      required
+                      value={manualSubject}
+                      onChange={(e) => setManualSubject(e.target.value)}
+                      placeholder="Ketik nama mata pelajaran secara manual..."
+                      className="w-full px-3 py-2.5 text-sm border border-emerald-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                    />
+                  ) : (
+                    <select
+                      value={subject}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === MANUAL_SUBJECT_VALUE) {
+                          setIsManualSubject(true);
+                          setManualSubject('');
+                        } else {
+                          setSubject(val);
+                        }
+                      }}
+                      className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                    >
+                      {selectedMajor.subjects.map((sub) => (
+                        <option key={sub} value={sub}>
+                          {sub}
+                        </option>
+                      ))}
+                      <option value={MANUAL_SUBJECT_VALUE}>
+                        + Buat Manual (Ketik Nama Mapel Sendiri)...
                       </option>
-                    ))}
-                  </select>
+                    </select>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
