@@ -18,6 +18,10 @@ import {
   Ban,
   UserCheck,
   RotateCcw,
+  Download,
+  FileSpreadsheet,
+  Printer,
+  Share2,
 } from 'lucide-react';
 import { useToast } from './ToastContext';
 import {
@@ -75,6 +79,25 @@ function generateStrongPassword(length = 12): string {
   return chars.join('');
 }
 
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeCsvCell(raw: string, protectFormula = true): string {
+  const str = String(raw ?? '');
+  const safe = protectFormula && /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function formatRoleLabel(role: CloudRole): string {
+  return role === 'Siswa' ? 'Murid' : role;
+}
+
 export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   isOpen,
   onClose,
@@ -111,6 +134,14 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   const [resetMustChange, setResetMustChange] = useState(true);
   const [showResetPass, setShowResetPass] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+
+  // Admin password visibility & export/share controls
+  const [revealAllPasswords, setRevealAllPasswords] = useState(false);
+  const [revealedPasswordIds, setRevealedPasswordIds] = useState<Record<string, boolean>>({});
+  const [copiedCellKey, setCopiedCellKey] = useState<string | null>(null);
+  const [showExportPanel, setShowExportPanel] = useState(false);
+  const [exportScope, setExportScope] = useState<'filtered' | 'all' | 'teachers' | 'students'>('filtered');
+  const [exportIncludeInactive, setExportIncludeInactive] = useState(false);
 
   const loadAllUsers = async () => {
     setIsLoading(true);
@@ -351,9 +382,230 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
     setTimeout(() => setCopiedPass(false), 2000);
   };
 
+  const copyTextWithKey = async (val: string, key: string) => {
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedCellKey(key);
+      setTimeout(() => {
+        setCopiedCellKey((cur) => (cur === key ? null : cur));
+      }, 1800);
+    } catch {
+      setNotice({
+        type: 'error',
+        text: 'Tidak dapat menyalin ke clipboard browser. Silakan salin manual.',
+      });
+    }
+  };
+
+  const toggleRowPassword = (id: string) => {
+    setRevealedPasswordIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
+
+  const getExportUsers = (): ManagedUserItem[] => {
+    let base: ManagedUserItem[];
+    if (exportScope === 'filtered') {
+      base = filteredManaged;
+    } else if (exportScope === 'teachers') {
+      base = managedUsers.filter(
+        (u) => u.role === 'Guru' || u.role === 'Wali Kelas' || u.role === 'Kepala Sekolah'
+      );
+    } else if (exportScope === 'students') {
+      base = managedUsers.filter((u) => u.role === 'Siswa');
+    } else {
+      base = managedUsers;
+    }
+    return exportIncludeInactive ? base : base.filter((u) => u.active);
+  };
+
+  const exportUsersList = getExportUsers();
+  const exportDateStamp = new Date().toISOString().slice(0, 10);
+
+  const triggerDownload = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportCsv = () => {
+    if (exportUsersList.length === 0) {
+      setNotice({ type: 'error', text: 'Tidak ada akun pada kategori ekspor yang dipilih.' });
+      return;
+    }
+    const headers = [
+      'No',
+      'Nama Lengkap',
+      'Role',
+      'Kelas / Unit',
+      'Jurusan',
+      'NISN / NIP',
+      'Username Login',
+      'Kata Sandi',
+      'Status Akun',
+      'Wajib Ganti Sandi',
+    ];
+    const rows = exportUsersList.map((u, idx) => [
+      escapeCsvCell(String(idx + 1), false),
+      escapeCsvCell(u.displayName),
+      escapeCsvCell(formatRoleLabel(u.role)),
+      escapeCsvCell(u.className),
+      escapeCsvCell(u.major),
+      escapeCsvCell(u.nisnOrNip),
+      escapeCsvCell(u.username),
+      escapeCsvCell(u.adminViewPassword || '(Belum tersimpan - Reset sandi)', false),
+      escapeCsvCell(u.active ? 'Aktif' : 'Nonaktif'),
+      escapeCsvCell(u.mustChangePassword ? 'Ya' : 'Tidak'),
+    ]);
+
+    const csvBody = '\uFEFF' + [headers.map((h) => escapeCsvCell(h)).join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+    const fileName = `daftar-akun-sandi-smkn1sidayu-${exportDateStamp}.csv`;
+    triggerDownload(fileName, csvBody, 'text/csv;charset=utf-8;');
+    setNotice({
+      type: 'success',
+      text: `File Excel/CSV berisi ${exportUsersList.length} akun dan kata sandi berhasil diunduh (${fileName}).`,
+    });
+  };
+
+  const handleExportPrintableCards = () => {
+    if (exportUsersList.length === 0) {
+      setNotice({ type: 'error', text: 'Tidak ada akun pada kategori ekspor yang dipilih.' });
+      return;
+    }
+    const portalOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cardsHtml = exportUsersList
+      .map((u, idx) => {
+        const pwdText = u.adminViewPassword
+          ? escapeHtml(u.adminViewPassword)
+          : '<em>Belum tersimpan (Reset sandi)</em>';
+        return `
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="school">SMKN 1 SIDAYU GRESIK</div>
+                <div class="sub">Kartu Akses Portal Pembelajaran Terpadu</div>
+              </div>
+              <span class="badge">${escapeHtml(formatRoleLabel(u.role))}</span>
+            </div>
+            <div class="row"><span class="lbl">No. Urut</span><span class="val">#${idx + 1}</span></div>
+            <div class="row"><span class="lbl">Nama Lengkap</span><span class="val"><strong>${escapeHtml(u.displayName)}</strong></span></div>
+            <div class="row"><span class="lbl">Kelas / Unit</span><span class="val">${escapeHtml(u.className)} (${escapeHtml(u.major)})</span></div>
+            <div class="row"><span class="lbl">NISN / NIP</span><span class="val">${escapeHtml(u.nisnOrNip)}</span></div>
+            <div class="cred-box">
+              <div class="cred-item"><span>Username</span><code>${escapeHtml(u.username)}</code></div>
+              <div class="cred-item"><span>Kata Sandi</span><code>${pwdText}</code></div>
+            </div>
+            <div class="foot">Portal: ${escapeHtml(portalOrigin || '-')} · ${
+              u.mustChangePassword ? 'Segera ganti sandi setelah masuk pertama.' : 'Jaga kerahasiaan akun Anda.'
+            }</div>
+          </div>`;
+      })
+      .join('\n');
+
+    const fullHtml = `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <title>Kartu Akun LMS SMKN 1 Sidayu (${exportDateStamp})</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin: 20px; background: #f8fafc; color: #0f172a; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; padding: 12px 16px; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; }
+    .btn { padding: 8px 14px; border-radius: 8px; border: none; background: #059669; color: #fff; font-weight: 700; cursor: pointer; font-size: 13px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .card { background: #fff; border: 1px dashed #94a3b8; border-radius: 12px; padding: 14px; page-break-inside: avoid; break-inside: avoid; }
+    .card-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 8px; }
+    .school { font-size: 12px; font-weight: 800; color: #065f46; letter-spacing: 0.03em; }
+    .sub { font-size: 10px; color: #64748b; }
+    .badge { font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 6px; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+    .row { display: flex; justify-content: space-between; font-size: 11px; padding: 2px 0; gap: 8px; }
+    .lbl { color: #64748b; }
+    .val { color: #0f172a; text-align: right; }
+    .cred-box { margin-top: 8px; padding: 8px 10px; background: #f1f5f9; border-radius: 8px; display: grid; gap: 4px; }
+    .cred-item { display: flex; justify-content: space-between; align-items: center; font-size: 11px; }
+    .cred-item span { color: #475569; font-weight: 600; }
+    .cred-item code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 700; color: #0f172a; background: #fff; padding: 2px 6px; border-radius: 4px; border: 1px solid #cbd5e1; }
+    .foot { margin-top: 8px; font-size: 10px; color: #64748b; }
+    @media print {
+      body { margin: 8mm; background: #fff; }
+      .toolbar { display: none; }
+      .grid { gap: 10px; }
+    }
+    @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div>
+      <strong>Kartu Akun LMS SMKN 1 Sidayu Gresik</strong> (${exportUsersList.length} akun · ${exportDateStamp})
+    </div>
+    <button class="btn" onclick="window.print()">Cetak / Simpan PDF</button>
+  </div>
+  <div class="grid">
+    ${cardsHtml}
+  </div>
+</body>
+</html>`;
+
+    const fileName = `kartu-akun-lms-smkn1sidayu-${exportDateStamp}.html`;
+    triggerDownload(fileName, fullHtml, 'text/html;charset=utf-8;');
+    setNotice({
+      type: 'success',
+      text: `Kartu login siap cetak (${exportUsersList.length} akun) berhasil diunduh. Buka file untuk mencetak atau menyimpan sebagai PDF.`,
+    });
+  };
+
+  const handleCopyShareableText = async () => {
+    if (exportUsersList.length === 0) {
+      setNotice({ type: 'error', text: 'Tidak ada akun pada kategori ekspor yang dipilih.' });
+      return;
+    }
+    const portalOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const lines = [
+      `*DAFTAR AKUN PORTAL PEMBELAJARAN TERPADU*`,
+      `*SMKN 1 Sidayu Gresik*`,
+      portalOrigin ? `Link Portal: ${portalOrigin}` : '',
+      `Tanggal Ekspor: ${exportDateStamp}`,
+      `Jumlah Akun: ${exportUsersList.length}`,
+      '----------------------------------------',
+      ...exportUsersList.map((u, idx) => {
+        const pwd = u.adminViewPassword || '(Belum tersimpan - Reset sandi)';
+        return [
+          `${idx + 1}. *${u.displayName}* (${formatRoleLabel(u.role)})`,
+          `   Kelas/Unit : ${u.className} (${u.major})`,
+          `   Username   : ${u.username}`,
+          `   Kata Sandi : ${pwd}`,
+        ].join('\n');
+      }),
+      '----------------------------------------',
+      '_Mohon simpan data login ini dan segera ganti kata sandi setelah masuk pertama kali._',
+    ].filter(Boolean);
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setNotice({
+        type: 'success',
+        text: `Daftar ${exportUsersList.length} akun beserta kata sandi berhasil disalin dan siap dibagikan via WhatsApp/Pesan.`,
+      });
+    } catch {
+      setNotice({
+        type: 'error',
+        text: 'Clipboard diblokir browser. Gunakan tombol Unduh Excel/CSV atau Kartu Cetak.',
+      });
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full flex flex-col max-h-[92vh] overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full flex flex-col max-h-[92vh] overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -408,7 +660,7 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 pb-2">
+          <div className="flex items-center gap-2 pb-2 flex-wrap">
             <button
               type="button"
               onClick={() => void loadAllUsers()}
@@ -419,20 +671,35 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
             </button>
 
             {activeTab === 'managed' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCreateForm((prev) => !prev);
-                  if (!newPassword) {
-                    setNewPassword(generateStrongPassword());
-                    setShowNewPass(true);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>{showCreateForm ? 'Tutup Form' : 'Tambah Akun'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowExportPanel((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                    showExportPanel
+                      ? 'border-emerald-300 bg-emerald-50 text-[#047857]'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <Share2 className="w-3.5 h-3.5 text-[#059669]" />
+                  <span>Ekspor &amp; Bagikan</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateForm((prev) => !prev);
+                    if (!newPassword) {
+                      setNewPassword(generateStrongPassword());
+                      setShowNewPass(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{showCreateForm ? 'Tutup Form' : 'Tambah Akun'}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -663,9 +930,110 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                 </form>
               )}
 
-              {/* Search & Filter */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="relative flex-1">
+              {/* Export & Share Credentials Panel */}
+              {showExportPanel && (
+                <div className="p-4 sm:p-5 rounded-2xl border border-emerald-200 bg-emerald-50/45 space-y-4 text-xs">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <Download className="w-4 h-4 text-[#059669]" />
+                        <span>Ekspor Daftar Akun &amp; Kata Sandi untuk Dibagikan</span>
+                      </h3>
+                      <p className="text-slate-600 mt-0.5">
+                        Unduh daftar username dan kata sandi Guru/Murid dalam format Excel/CSV, kartu cetak, atau salin teks siap kirim.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowExportPanel(false)}
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                      aria-label="Tutup panel ekspor"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(
+                        [
+                          { id: 'filtered', label: `Sesuai Filter (${filteredManaged.length})` },
+                          { id: 'all', label: `Semua Akun (${managedUsers.length})` },
+                          { id: 'teachers', label: 'Khusus Guru & Wali Kelas' },
+                          { id: 'students', label: 'Khusus Murid' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setExportScope(opt.id)}
+                          className={`px-3 py-1.5 rounded-xl font-semibold border cursor-pointer transition-colors ${
+                            exportScope === opt.id
+                              ? 'bg-[#059669] border-[#059669] text-white'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-slate-700 font-medium cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeInactive}
+                        onChange={(e) => setExportIncludeInactive(e.target.checked)}
+                        className="rounded border-slate-300 text-[#059669] focus:ring-[#059669]"
+                      />
+                      <span>Sertakan akun nonaktif</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-emerald-200/70">
+                    <span className="text-slate-700 font-semibold">
+                      Siap diekspor: <strong className="text-[#047857]">{exportUsersList.length} akun</strong>
+                      {exportUsersList.some((u) => !u.adminViewPassword) && (
+                        <span className="text-amber-700 font-normal ml-2">
+                          (Akun lama yang belum tersimpan sandinya akan tampil keterangan untuk reset sandi)
+                        </span>
+                      )}
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleExportCsv}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-semibold cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        <span>Unduh Excel / CSV</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleExportPrintableCards}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-[#059669]" />
+                        <span>Unduh Kartu Cetak / PDF</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyShareableText()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5 text-[#059669]" />
+                        <span>Salin Teks Siap Bagikan</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Search, Filter & Password Reveal Toggle */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[200px]">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
                   <input
                     type="text"
@@ -676,21 +1044,45 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold overflow-x-auto">
-                  {(['ALL', ...ROLES] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setRoleFilter(r)}
-                      className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap cursor-pointer transition-colors ${
-                        roleFilter === r
-                          ? 'bg-white text-[#047857] shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {r === 'ALL' ? 'Semua' : r === 'Siswa' ? 'Murid' : r}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold overflow-x-auto">
+                    {(['ALL', ...ROLES] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setRoleFilter(r)}
+                        className={`px-2.5 py-1.5 rounded-lg whitespace-nowrap cursor-pointer transition-colors ${
+                          roleFilter === r
+                            ? 'bg-white text-[#047857] shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {r === 'ALL' ? 'Semua' : r === 'Siswa' ? 'Murid' : r}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setRevealAllPasswords((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                      revealAllPasswords
+                        ? 'bg-emerald-50 border-emerald-300 text-[#047857]'
+                        : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    {revealAllPasswords ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Sembunyikan Sandi</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5 text-[#059669]" />
+                        <span>Lihat Semua Sandi</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -779,6 +1171,7 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                         <th className="py-3 px-4">Pengguna &amp; Identitas</th>
                         <th className="py-3 px-3">Kelas / Jurusan</th>
                         <th className="py-3 px-3">Role</th>
+                        <th className="py-3 px-3">Kata Sandi</th>
                         <th className="py-3 px-3">Status</th>
                         <th className="py-3 px-4 text-right">Aksi Admin</th>
                       </tr>
@@ -786,6 +1179,10 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {filteredManaged.map((u) => {
                         const isSelf = currentUser?.uid === u.id;
+                        const hasSavedPassword =
+                          typeof u.adminViewPassword === 'string' && u.adminViewPassword.length > 0;
+                        const isRowRevealed =
+                          revealAllPasswords || Boolean(revealedPasswordIds[u.id]);
                         return (
                           <tr key={u.id} className="hover:bg-slate-50/70">
                             <td className="py-3 px-4">
@@ -824,6 +1221,55 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                                   </option>
                                 ))}
                               </select>
+                            </td>
+
+                            <td className="py-3 px-3">
+                              {hasSavedPassword ? (
+                                <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                                  <span className="font-mono text-[11px] font-semibold text-slate-800 select-all">
+                                    {isRowRevealed ? u.adminViewPassword : '••••••••••'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRowPassword(u.id)}
+                                    title={isRowRevealed ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                                    aria-label={
+                                      isRowRevealed
+                                        ? `Sembunyikan sandi ${u.displayName}`
+                                        : `Lihat sandi ${u.displayName}`
+                                    }
+                                    className="p-0.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    {isRowRevealed ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void copyTextWithKey(u.adminViewPassword || '', `pwd-${u.id}`)
+                                    }
+                                    title="Salin kata sandi"
+                                    aria-label={`Salin sandi ${u.displayName}`}
+                                    className="p-0.5 text-slate-500 hover:text-[#059669] cursor-pointer"
+                                  >
+                                    {copiedCellKey === `pwd-${u.id}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#059669]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              ) : (
+                                <span
+                                  title="Akun dibuat sebelum fitur lihat sandi aktif. Gunakan tombol Reset Sandi untuk memperbarui agar sandi tampil & dapat diekspor."
+                                  className="text-[11px] text-amber-700 font-medium"
+                                >
+                                  Reset sandi dulu
+                                </span>
+                              )}
                             </td>
 
                             <td className="py-3 px-3">

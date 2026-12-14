@@ -15,6 +15,7 @@ export interface ManagedUserItem {
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;
+  adminViewPassword?: string | null;
 }
 
 export interface ManagedSessionProfile extends CloudUserProfile {

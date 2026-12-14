@@ -27,6 +27,7 @@ interface ManagedUserRecord {
   major: SchoolMajor;
   nisnOrNip: string;
   passwordHash: string;
+  encryptedPassword?: string;
   active: boolean;
   mustChangePassword: boolean;
   tokenVersion: number;
@@ -165,6 +166,40 @@ const WEAK_PASSWORDS = new Set([
   'qwerty123',
 ]);
 
+const ADMIN_VAULT_KEY = crypto
+  .createHash('sha256')
+  .update(`${SESSION_SIGNING_SECRET}:smkn1sidayu-admin-vault-v1`)
+  .digest();
+
+function encryptAdminPassword(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', ADMIN_VAULT_KEY, iv);
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+}
+
+function decryptAdminPassword(payload?: string): string | null {
+  if (!payload || !payload.startsWith('v1:')) return null;
+  try {
+    const [, ivHex, tagHex, encHex] = payload.split(':');
+    if (!ivHex || !tagHex || !encHex) return null;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      ADMIN_VAULT_KEY,
+      Buffer.from(ivHex, 'hex')
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const dec = Buffer.concat([
+      decipher.update(Buffer.from(encHex, 'hex')),
+      decipher.final(),
+    ]);
+    return dec.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 function sanitizeClientUser(u: ManagedUserRecord) {
   return {
     id: u.id,
@@ -180,6 +215,13 @@ function sanitizeClientUser(u: ManagedUserRecord) {
     createdAt: u.createdAt,
     updatedAt: u.updatedAt,
     lastLoginAt: u.lastLoginAt || null,
+  };
+}
+
+function sanitizeAdminUser(u: ManagedUserRecord) {
+  return {
+    ...sanitizeClientUser(u),
+    adminViewPassword: decryptAdminPassword(u.encryptedPassword),
   };
 }
 
@@ -290,6 +332,7 @@ function ensureOptionalEnvAdminSeed(): void {
     major: 'UMUM',
     nisnOrNip: 'ADM-001',
     passwordHash: hashPassword(envPass),
+    encryptedPassword: encryptAdminPassword(envPass),
     active: true,
     mustChangePassword: false,
     tokenVersion: 1,
@@ -750,6 +793,7 @@ export function createLmsApiApp(): Express {
       major: 'UMUM',
       nisnOrNip: 'ADM-001',
       passwordHash: hashPassword(password),
+      encryptedPassword: encryptAdminPassword(password),
       active: true,
       mustChangePassword: false,
       tokenVersion: 1,
@@ -874,6 +918,7 @@ export function createLmsApiApp(): Express {
       revokedTokenJtis.set(req.caller.tokenJti, Date.now() + SESSION_TTL_MS);
     }
     user.passwordHash = hashPassword(newPassword);
+    user.encryptedPassword = encryptAdminPassword(newPassword);
     user.mustChangePassword = false;
     user.tokenVersion += 1;
     user.updatedAt = new Date().toISOString();
@@ -890,10 +935,11 @@ export function createLmsApiApp(): Express {
   // ADMIN-ONLY USER, PASSWORD & ROLE MANAGEMENT ENDPOINTS
   // ===========================================================================
   app.get('/api/admin/users', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const store = loadUsersStore();
     const sorted = [...store.users]
       .sort((a, b) => a.displayName.localeCompare(b.displayName))
-      .map(sanitizeClientUser);
+      .map(sanitizeAdminUser);
     res.json({ users: sorted });
   });
 
@@ -954,6 +1000,7 @@ export function createLmsApiApp(): Express {
       major,
       nisnOrNip,
       passwordHash: hashPassword(password),
+      encryptedPassword: encryptAdminPassword(password),
       active: true,
       mustChangePassword,
       tokenVersion: 1,
@@ -964,7 +1011,8 @@ export function createLmsApiApp(): Express {
 
     store.users.push(created);
     saveUsersStore(store);
-    res.status(201).json({ user: sanitizeClientUser(created) });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({ user: sanitizeAdminUser(created) });
   });
 
   app.patch('/api/admin/users/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -1023,7 +1071,8 @@ export function createLmsApiApp(): Express {
     target.updatedAt = new Date().toISOString();
 
     saveUsersStore(store);
-    res.json({ user: sanitizeClientUser(target) });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ user: sanitizeAdminUser(target) });
   });
 
   app.post(
@@ -1048,13 +1097,15 @@ export function createLmsApiApp(): Express {
       }
 
       target.passwordHash = hashPassword(newPassword);
+      target.encryptedPassword = encryptAdminPassword(newPassword);
       target.mustChangePassword = mustChangePassword;
       target.tokenVersion += 1;
       target.updatedAt = new Date().toISOString();
       saveUsersStore(store);
 
       clearLoginFailures([`user:${target.username}`]);
-      res.json({ user: sanitizeClientUser(target) });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ user: sanitizeAdminUser(target) });
     }
   );
 
@@ -1143,7 +1194,8 @@ export function createLmsApiApp(): Express {
       store.users.push(restored);
       saveUsersStore(store);
       deletedUsersArchive.delete(targetId);
-      res.json({ user: sanitizeClientUser(restored) });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ user: sanitizeAdminUser(restored) });
     }
   );
 
