@@ -290,11 +290,23 @@ export interface ApiHealthResponse {
   timestamp: string;
 }
 
+async function parseApiJsonSafe<T>(res: Response): Promise<T | null> {
+  try {
+    const raw = await res.text();
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchApiHealth(): Promise<ApiHealthResponse | null> {
   try {
     const res = await fetch('/api/health');
     if (!res.ok) return null;
-    return (await res.json()) as ApiHealthResponse;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return null;
+    return await parseApiJsonSafe<ApiHealthResponse>(res);
   } catch {
     return null;
   }
@@ -317,7 +329,13 @@ export async function validateDriveLinkViaApi(url: string): Promise<DriveLinkVal
       headers,
       body: JSON.stringify({ url }),
     });
-    const data = (await res.json()) as DriveLinkValidationResult;
+    const data = await parseApiJsonSafe<DriveLinkValidationResult>(res);
+    if (!data) {
+      return {
+        valid: false,
+        error: `Gagal membaca respons validasi Drive (HTTP ${res.status}).`,
+      };
+    }
     if (!res.ok) {
       return { valid: false, error: data.error || 'Tautan Google Drive tidak valid.' };
     }
@@ -355,7 +373,12 @@ export async function gradeAkmViaApi(payload: {
       body: JSON.stringify(payload),
     });
     if (!res.ok) return null;
-    return await res.json();
+    return await parseApiJsonSafe<{
+      scoreEarned: number;
+      totalPossible: number;
+      finalScore: number;
+      statusLulus: 'TUNTAS' | 'REMIDI';
+    }>(res);
   } catch {
     return null;
   }

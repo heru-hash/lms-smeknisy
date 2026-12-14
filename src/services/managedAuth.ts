@@ -84,12 +84,43 @@ function toSessionProfile(u: ManagedUserItem): ManagedSessionProfile {
   };
 }
 
+async function readJsonSafe<T>(res: Response, fallbackError: string): Promise<T> {
+  const rawText = await res.text();
+  if (!rawText) {
+    if (!res.ok) {
+      throw new Error(fallbackError);
+    }
+    return {} as T;
+  }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'Respons server API tidak dalam format JSON yang valid.'
+        : `${fallbackError} (Layanan API mengembalikan status HTTP ${res.status}).`
+    );
+  }
+}
+
 export async function fetchBootstrapStatus(): Promise<{ needsBootstrap: boolean }> {
-  const res = await fetch('/api/auth/bootstrap-status');
-  if (!res.ok) {
+  try {
+    const res = await fetch('/api/auth/bootstrap-status');
+    if (!res.ok) {
+      return { needsBootstrap: false };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { needsBootstrap: false };
+    }
+    const data = await readJsonSafe<{ needsBootstrap?: boolean }>(
+      res,
+      'Gagal memeriksa status server.'
+    );
+    return { needsBootstrap: Boolean(data.needsBootstrap) };
+  } catch {
     return { needsBootstrap: false };
   }
-  return (await res.json()) as { needsBootstrap: boolean };
 }
 
 export async function bootstrapFirstAdmin(input: {
@@ -102,11 +133,11 @@ export async function bootstrapFirstAdmin(input: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
-  const data = (await res.json()) as {
+  const data = await readJsonSafe<{
     token?: string;
     user?: ManagedUserItem;
     error?: string;
-  };
+  }>(res, 'Gagal menyiapkan akun Admin awal.');
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Gagal menyiapkan akun Admin awal.');
   }
@@ -124,11 +155,11 @@ export async function loginManagedAccount(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   });
-  const data = (await res.json()) as {
+  const data = await readJsonSafe<{
     token?: string;
     user?: ManagedUserItem;
     error?: string;
-  };
+  }>(res, 'Username/NISN/NIP atau kata sandi tidak valid.');
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Username/NISN/NIP atau kata sandi tidak valid.');
   }
@@ -164,11 +195,11 @@ export async function changeManagedPassword(
     headers,
     body: JSON.stringify({ currentPassword, newPassword }),
   });
-  const data = (await res.json()) as {
+  const data = await readJsonSafe<{
     token?: string;
     user?: ManagedUserItem;
     error?: string;
-  };
+  }>(res, 'Gagal memperbarui kata sandi.');
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Gagal memperbarui kata sandi.');
   }
@@ -183,7 +214,10 @@ export async function changeManagedPassword(
 export async function listManagedUsersAdmin(): Promise<ManagedUserItem[]> {
   const headers = await getAdminAuthHeaders();
   const res = await fetch('/api/admin/users', { headers });
-  const data = (await res.json()) as { users?: ManagedUserItem[]; error?: string };
+  const data = await readJsonSafe<{ users?: ManagedUserItem[]; error?: string }>(
+    res,
+    'Gagal mengambil daftar pengguna sekolah.'
+  );
   if (!res.ok) {
     throw new Error(data.error || 'Gagal mengambil daftar pengguna sekolah.');
   }
@@ -206,7 +240,10 @@ export async function createManagedUserAdmin(input: {
     headers,
     body: JSON.stringify(input),
   });
-  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  const data = await readJsonSafe<{ user?: ManagedUserItem; error?: string }>(
+    res,
+    'Gagal membuat akun pengguna baru.'
+  );
   if (!res.ok || !data.user) {
     throw new Error(data.error || 'Gagal membuat akun pengguna baru.');
   }
@@ -230,7 +267,10 @@ export async function updateManagedUserAdmin(
     headers,
     body: JSON.stringify(updates),
   });
-  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  const data = await readJsonSafe<{ user?: ManagedUserItem; error?: string }>(
+    res,
+    'Gagal memperbarui data pengguna.'
+  );
   if (!res.ok || !data.user) {
     throw new Error(data.error || 'Gagal memperbarui data pengguna.');
   }
@@ -248,7 +288,10 @@ export async function resetManagedUserPasswordAdmin(
     headers,
     body: JSON.stringify({ newPassword, mustChangePassword }),
   });
-  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  const data = await readJsonSafe<{ user?: ManagedUserItem; error?: string }>(
+    res,
+    'Gagal mengatur ulang kata sandi pengguna.'
+  );
   if (!res.ok || !data.user) {
     throw new Error(data.error || 'Gagal mengatur ulang kata sandi pengguna.');
   }
@@ -261,7 +304,10 @@ export async function deleteManagedUserAdmin(id: string): Promise<void> {
     method: 'DELETE',
     headers,
   });
-  const data = (await res.json()) as { deleted?: boolean; error?: string };
+  const data = await readJsonSafe<{ deleted?: boolean; error?: string }>(
+    res,
+    'Gagal menghapus akun pengguna.'
+  );
   if (!res.ok) {
     throw new Error(data.error || 'Gagal menghapus akun pengguna.');
   }
@@ -273,7 +319,10 @@ export async function restoreManagedUserAdmin(id: string): Promise<ManagedUserIt
     method: 'POST',
     headers,
   });
-  const data = (await res.json()) as { user?: ManagedUserItem; error?: string };
+  const data = await readJsonSafe<{ user?: ManagedUserItem; error?: string }>(
+    res,
+    'Gagal memulihkan akun pengguna.'
+  );
   if (!res.ok || !data.user) {
     throw new Error(data.error || 'Gagal memulihkan akun pengguna.');
   }
