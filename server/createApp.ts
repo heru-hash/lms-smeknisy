@@ -102,13 +102,16 @@ const ALLOWED_DRIVE_HOSTS = new Set([
   'slides.google.com',
 ]);
 
-function resolveWritableDataDir(): string {
-  const isServerless =
+function isServerlessRuntime(): boolean {
+  return (
     process.env.VERCEL === '1' ||
     Boolean(process.env.VERCEL_ENV) ||
-    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+  );
+}
 
-  const candidates = isServerless
+function resolveWritableDataDir(): string {
+  const candidates = isServerlessRuntime()
     ? [path.resolve('/tmp', 'lms_smkn1_sidayu_data')]
     : [path.resolve(process.cwd(), 'data'), path.resolve('/tmp', 'lms_smkn1_sidayu_data')];
 
@@ -130,13 +133,124 @@ if (!USERS_DB_PATH.startsWith(`${DATA_DIR}${path.sep}`)) {
   throw new Error('Konfigurasi path penyimpanan akun tidak valid.');
 }
 
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const USERS_KV_KEY = 'lms:smkn1sidayu:managed_users_v1';
+const SIGNING_SECRET_KV_KEY = 'lms:smkn1sidayu:session_secret_v1';
 
-function resolveSessionSigningSecret(): string {
-  const envSecret = process.env.SESSION_SIGNING_SECRET?.trim();
-  if (envSecret && envSecret.length >= 16) {
-    return envSecret;
+interface KvRestConfig {
+  url: string;
+  token: string;
+}
+
+function isBlockedPrivateHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
   }
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [, aStr, bStr] = ipv4;
+    const a = Number(aStr);
+    const b = Number(bStr);
+    if (
+      a === 127 ||
+      a === 10 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveKvConfig(): KvRestConfig | null {
+  const rawUrl = (
+    process.env.KV_REST_API_URL ||
+    process.env.UPSTASH_REDIS_REST_URL ||
+    ''
+  ).trim();
+  const rawToken = (
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    ''
+  ).trim();
+
+  if (!rawUrl || !rawToken) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || isBlockedPrivateHost(parsed.hostname)) {
+      return null;
+    }
+    return {
+      url: parsed.origin + parsed.pathname.replace(/\/+$/, ''),
+      token: rawToken,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function kvCommand(cfg: KvRestConfig, args: string[]): Promise<unknown> {
+  const res = await fetch(cfg.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(args),
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!res.ok) {
+    throw new Error(`Cloud KV gagal merespons (HTTP ${res.status}).`);
+  }
+  const data = (await res.json()) as { result?: unknown; error?: string };
+  if (data.error) {
+    throw new Error(`Cloud KV error: ${data.error}`);
+  }
+  return data.result ?? null;
+}
+
+export interface PersistenceInfo {
+  mode: 'cloud-kv' | 'local-disk' | 'ephemeral-tmp';
+  persistentCrossDevice: boolean;
+  label: string;
+}
+
+function getPersistenceInfo(): PersistenceInfo {
+  if (resolveKvConfig()) {
+    return {
+      mode: 'cloud-kv',
+      persistentCrossDevice: true,
+      label: 'Tersinkron Cloud Lintas Perangkat (Redis/KV)',
+    };
+  }
+  if (isServerlessRuntime()) {
+    return {
+      mode: 'ephemeral-tmp',
+      persistentCrossDevice: false,
+      label: 'Penyimpanan Sementara Serverless (/tmp)',
+    };
+  }
+  return {
+    mode: 'local-disk',
+    persistentCrossDevice: true,
+    label: 'Penyimpanan Server Lokal',
+  };
+}
+
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+let cachedSigningSecret: string | null = null;
+let signingSecretPromise: Promise<string> | null = null;
+
+function readOrCreateLocalSecret(): string {
   const secretFile = path.resolve(DATA_DIR, '.session_secret');
   try {
     if (fs.existsSync(secretFile)) {
@@ -152,7 +266,54 @@ function resolveSessionSigningSecret(): string {
   }
 }
 
-const SESSION_SIGNING_SECRET = resolveSessionSigningSecret();
+async function getSigningContext(): Promise<{ signingSecret: string; vaultKey: Buffer }> {
+  const envSecret = process.env.SESSION_SIGNING_SECRET?.trim();
+  let signingSecret = '';
+
+  if (envSecret && envSecret.length >= 16) {
+    signingSecret = envSecret;
+  } else if (cachedSigningSecret) {
+    signingSecret = cachedSigningSecret;
+  } else {
+    if (!signingSecretPromise) {
+      signingSecretPromise = (async () => {
+        const kv = resolveKvConfig();
+        if (kv) {
+          try {
+            const existing = await kvCommand(kv, ['GET', SIGNING_SECRET_KV_KEY]);
+            if (typeof existing === 'string' && existing.trim().length >= 32) {
+              cachedSigningSecret = existing.trim();
+              return cachedSigningSecret;
+            }
+            const generated = crypto.randomBytes(32).toString('hex');
+            await kvCommand(kv, ['SET', SIGNING_SECRET_KV_KEY, generated, 'NX']);
+            const confirmed = await kvCommand(kv, ['GET', SIGNING_SECRET_KV_KEY]);
+            if (typeof confirmed === 'string' && confirmed.trim().length >= 32) {
+              cachedSigningSecret = confirmed.trim();
+              return cachedSigningSecret;
+            }
+          } catch {
+            // Fallback to local secret if KV temporary error
+          }
+        }
+        const local = readOrCreateLocalSecret();
+        cachedSigningSecret = local;
+        return local;
+      })().finally(() => {
+        signingSecretPromise = null;
+      });
+    }
+    signingSecret = await signingSecretPromise;
+  }
+
+  const vaultKey = crypto
+    .createHash('sha256')
+    .update(`${signingSecret}:smkn1sidayu-admin-vault-v1`)
+    .digest();
+
+  return { signingSecret, vaultKey };
+}
+
 const revokedTokenJtis = new Map<string, number>();
 
 const WEAK_PASSWORDS = new Set([
@@ -166,27 +327,22 @@ const WEAK_PASSWORDS = new Set([
   'qwerty123',
 ]);
 
-const ADMIN_VAULT_KEY = crypto
-  .createHash('sha256')
-  .update(`${SESSION_SIGNING_SECRET}:smkn1sidayu-admin-vault-v1`)
-  .digest();
-
-function encryptAdminPassword(plain: string): string {
+function encryptAdminPassword(plain: string, vaultKey: Buffer): string {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', ADMIN_VAULT_KEY, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', vaultKey, iv);
   const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
 }
 
-function decryptAdminPassword(payload?: string): string | null {
+function decryptAdminPassword(payload: string | undefined, vaultKey: Buffer): string | null {
   if (!payload || !payload.startsWith('v1:')) return null;
   try {
     const [, ivHex, tagHex, encHex] = payload.split(':');
     if (!ivHex || !tagHex || !encHex) return null;
     const decipher = crypto.createDecipheriv(
       'aes-256-gcm',
-      ADMIN_VAULT_KEY,
+      vaultKey,
       Buffer.from(ivHex, 'hex')
     );
     decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
@@ -218,10 +374,10 @@ function sanitizeClientUser(u: ManagedUserRecord) {
   };
 }
 
-function sanitizeAdminUser(u: ManagedUserRecord) {
+function sanitizeAdminUser(u: ManagedUserRecord, vaultKey: Buffer) {
   return {
     ...sanitizeClientUser(u),
-    adminViewPassword: decryptAdminPassword(u.encryptedPassword),
+    adminViewPassword: decryptAdminPassword(u.encryptedPassword, vaultKey),
   };
 }
 
@@ -272,7 +428,7 @@ function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-function loadUsersStore(): ManagedUsersFile {
+function loadUsersStoreLocal(): ManagedUsersFile {
   try {
     if (!fs.existsSync(USERS_DB_PATH)) {
       return { version: 1, users: [] };
@@ -288,7 +444,7 @@ function loadUsersStore(): ManagedUsersFile {
   }
 }
 
-function saveUsersStore(store: ManagedUsersFile): void {
+function saveUsersStoreLocal(store: ManagedUsersFile): void {
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   const tmpPath = path.resolve(
     DATA_DIR,
@@ -306,6 +462,43 @@ function saveUsersStore(store: ManagedUsersFile): void {
   }
 }
 
+async function loadUsersStoreAsync(): Promise<ManagedUsersFile> {
+  const kv = resolveKvConfig();
+  if (kv) {
+    const raw = await kvCommand(kv, ['GET', USERS_KV_KEY]);
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw) as ManagedUsersFile;
+        if (parsed && Array.isArray(parsed.users)) {
+          return { version: Number(parsed.version || 1), users: parsed.users };
+        }
+      } catch {
+        // Fallback to local mirror if corrupted
+      }
+    }
+    const local = loadUsersStoreLocal();
+    if (local.users.length > 0) {
+      return local;
+    }
+    return { version: 1, users: [] };
+  }
+  return loadUsersStoreLocal();
+}
+
+async function saveUsersStoreAsync(store: ManagedUsersFile): Promise<void> {
+  const kv = resolveKvConfig();
+  if (kv) {
+    await kvCommand(kv, ['SET', USERS_KV_KEY, JSON.stringify(store)]);
+  }
+  try {
+    saveUsersStoreLocal(store);
+  } catch (err) {
+    if (!kv) {
+      throw err;
+    }
+  }
+}
+
 function hasActiveAdmin(store: ManagedUsersFile): boolean {
   return store.users.some((u) => u.role === 'Admin' && u.active);
 }
@@ -313,8 +506,8 @@ function hasActiveAdmin(store: ManagedUsersFile): boolean {
 const DEFAULT_ADMIN_SCRYPT_HASH =
   'dc8578d7fa871d306223d8d7122f03c5:2a7034f6bc5ed001040c880beca94899b8ccff6e9ba30063b79ce51722b56f80eef9822b711908f868764d9f24708b91d031a8a757b99e65bf6cf82cf3c83b1d';
 
-function ensureDefaultAdminSeed(): void {
-  const store = loadUsersStore();
+async function ensureDefaultAdminSeedAsync(): Promise<ManagedUsersFile> {
+  const store = await loadUsersStoreAsync();
   const envPass = process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim();
   const envCheck = envPass ? validatePasswordStrength(envPass) : { valid: false };
 
@@ -328,19 +521,28 @@ function ensureDefaultAdminSeed(): void {
     (u) => u.username === 'admin@smkn1sidayu.sch.id' && u.role === 'Admin' && u.active
   );
 
-  if (existingDefaultAdmin && envPass && envCheck.valid && existingDefaultAdmin.createdBy === 'system-default') {
+  if (
+    existingDefaultAdmin &&
+    envPass &&
+    envCheck.valid &&
+    existingDefaultAdmin.createdBy === 'system-default'
+  ) {
+    const { vaultKey } = await getSigningContext();
     existingDefaultAdmin.passwordHash = hashPassword(envPass);
-    existingDefaultAdmin.encryptedPassword = encryptAdminPassword(envPass);
+    existingDefaultAdmin.encryptedPassword = encryptAdminPassword(envPass, vaultKey);
     existingDefaultAdmin.createdBy = 'system-env';
     existingDefaultAdmin.updatedAt = new Date().toISOString();
-    saveUsersStore(store);
-    return;
+    await saveUsersStoreAsync(store);
+    return store;
   }
 
-  if (hasActiveAdmin(store)) return;
+  if (hasActiveAdmin(store)) {
+    return store;
+  }
 
   const now = new Date().toISOString();
   const useEnvPass = Boolean(envPass && envCheck.valid);
+  const { vaultKey } = await getSigningContext();
 
   store.users.push({
     id: `usr_admin_${crypto.randomBytes(6).toString('hex')}`,
@@ -351,7 +553,7 @@ function ensureDefaultAdminSeed(): void {
     major: 'UMUM',
     nisnOrNip: 'ADM-001',
     passwordHash: useEnvPass && envPass ? hashPassword(envPass) : DEFAULT_ADMIN_SCRYPT_HASH,
-    encryptedPassword: useEnvPass && envPass ? encryptAdminPassword(envPass) : undefined,
+    encryptedPassword: useEnvPass && envPass ? encryptAdminPassword(envPass, vaultKey) : undefined,
     active: true,
     mustChangePassword: false,
     tokenVersion: 1,
@@ -359,10 +561,11 @@ function ensureDefaultAdminSeed(): void {
     createdAt: now,
     updatedAt: now,
   });
-  saveUsersStore(store);
+  await saveUsersStoreAsync(store);
+  return store;
 }
 
-function signSessionToken(user: ManagedUserRecord): string {
+function signSessionToken(user: ManagedUserRecord, signingSecret: string): string {
   const now = Date.now();
   const payload: SessionPayload = {
     sub: user.id,
@@ -375,7 +578,7 @@ function signSessionToken(user: ManagedUserRecord): string {
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', signingSecret)
     .update(encodedPayload)
     .digest('base64url');
   return `${encodedPayload}.${sig}`;
@@ -388,14 +591,15 @@ function cleanupExpiredRevocations(): void {
   }
 }
 
-function verifyManagedSessionToken(token: string): VerifiedCaller | null {
+async function verifyManagedSessionToken(token: string): Promise<VerifiedCaller | null> {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encodedPayload, providedSig] = parts;
   if (!encodedPayload || !providedSig) return null;
 
+  const { signingSecret } = await getSigningContext();
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .createHmac('sha256', signingSecret)
     .update(encodedPayload)
     .digest('base64url');
 
@@ -421,7 +625,7 @@ function verifyManagedSessionToken(token: string): VerifiedCaller | null {
     return null;
   }
 
-  const store = loadUsersStore();
+  const store = await ensureDefaultAdminSeedAsync();
   const user = store.users.find((u) => u.id === payload.sub);
   if (!user || !user.active || user.tokenVersion !== payload.tv) {
     return null;
@@ -690,11 +894,19 @@ function parseDriveUrl(rawUrl: string) {
 }
 
 export function createLmsApiApp(): Express {
-  ensureDefaultAdminSeed();
+  void ensureDefaultAdminSeedAsync().catch((err) => {
+    console.warn('Inisialisasi penyimpanan akun awal ditunda:', err instanceof Error ? err.message : err);
+  });
 
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  const asyncHandler =
+    (fn: (req: AuthenticatedRequest, res: Response, next: NextFunction) => Promise<void>) =>
+    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      Promise.resolve(fn(req, res, next)).catch(next);
+    };
 
   // Strict security headers compatible with AI Studio iframe, Vercel & Google Auth popup
   app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -711,30 +923,34 @@ export function createLmsApiApp(): Express {
   const firebaseConfig = loadFirebaseConfig();
 
   const requireAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) {
-      res.status(401).json({
-        error: 'Autentikasi diperlukan. Silakan masuk terlebih dahulu.',
-      });
-      return;
-    }
+    try {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        res.status(401).json({
+          error: 'Autentikasi diperlukan. Silakan masuk terlebih dahulu.',
+        });
+        return;
+      }
 
-    const segmentCount = token.split('.').length;
-    let caller: VerifiedCaller | null = null;
-    if (segmentCount === 2) {
-      caller = verifyManagedSessionToken(token);
-    } else if (segmentCount === 3 && firebaseConfig) {
-      caller = await verifyFirebaseIdToken(token, firebaseConfig);
-    }
+      const segmentCount = token.split('.').length;
+      let caller: VerifiedCaller | null = null;
+      if (segmentCount === 2) {
+        caller = await verifyManagedSessionToken(token);
+      } else if (segmentCount === 3 && firebaseConfig) {
+        caller = await verifyFirebaseIdToken(token, firebaseConfig);
+      }
 
-    if (!caller) {
-      res.status(401).json({ error: 'Sesi atau token autentikasi tidak valid atau kedaluwarsa.' });
-      return;
-    }
+      if (!caller) {
+        res.status(401).json({ error: 'Sesi atau token autentikasi tidak valid atau kedaluwarsa.' });
+        return;
+      }
 
-    req.caller = caller;
-    next();
+      req.caller = caller;
+      next();
+    } catch (err) {
+      next(err);
+    }
   };
 
   const requireAdmin = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
@@ -750,136 +966,148 @@ export function createLmsApiApp(): Express {
   };
 
   // 1. Public Health & Bootstrap Status
-  app.get('/api/health', (_req: Request, res: Response) => {
-    ensureDefaultAdminSeed();
-    const store = loadUsersStore();
-    res.json({
-      status: 'ok',
-      school: 'SMKN 1 Sidayu Gresik',
-      database: firebaseConfig ? 'Cloud Firestore Enterprise' : 'Server Terkelola',
-      databaseId: firebaseConfig?.firestoreDatabaseId || '',
-      capacityLabel: '1.000+ murid aktif serentak',
-      managedUsersCount: store.users.filter((u) => u.active).length,
-      apiReady: true,
-      timestamp: new Date().toISOString(),
-    });
-  });
+  app.get(
+    '/api/health',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const store = await ensureDefaultAdminSeedAsync();
+      res.json({
+        status: 'ok',
+        school: 'SMKN 1 Sidayu Gresik',
+        database: firebaseConfig ? 'Cloud Firestore Enterprise' : 'Server Terkelola',
+        databaseId: firebaseConfig?.firestoreDatabaseId || '',
+        capacityLabel: '1.000+ murid aktif serentak',
+        managedUsersCount: store.users.filter((u) => u.active).length,
+        persistence: getPersistenceInfo(),
+        apiReady: true,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
-  app.get('/api/auth/bootstrap-status', (_req: Request, res: Response) => {
-    ensureDefaultAdminSeed();
-    const store = loadUsersStore();
-    res.json({
-      needsBootstrap: !hasActiveAdmin(store),
-    });
-  });
+  app.get(
+    '/api/auth/bootstrap-status',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const store = await ensureDefaultAdminSeedAsync();
+      res.json({
+        needsBootstrap: !hasActiveAdmin(store),
+      });
+    })
+  );
 
   // 2. First-run One-Time Admin Setup (locked permanently once any Admin exists)
-  app.post('/api/auth/bootstrap-admin', (req: Request, res: Response) => {
-    const store = loadUsersStore();
-    if (hasActiveAdmin(store)) {
-      res.status(409).json({
-        error: 'Akun Admin sudah tersedia. Silakan masuk menggunakan akun Admin yang terdaftar.',
+  app.post(
+    '/api/auth/bootstrap-admin',
+    asyncHandler(async (req: Request, res: Response) => {
+      const store = await ensureDefaultAdminSeedAsync();
+      if (hasActiveAdmin(store)) {
+        res.status(409).json({
+          error: 'Akun Admin sudah tersedia. Silakan masuk menggunakan akun Admin yang terdaftar.',
+        });
+        return;
+      }
+
+      const username = normalizeUsername(req.body?.username);
+      const displayName =
+        typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : '';
+      const password = req.body?.password;
+
+      if (!isValidUsername(username)) {
+        res.status(400).json({
+          error: 'Username/Email Admin tidak valid (3-80 karakter huruf/angka/titik/garis/at).',
+        });
+        return;
+      }
+      if (!displayName || displayName.length < 2) {
+        res.status(400).json({ error: 'Nama lengkap Admin minimal 2 karakter.' });
+        return;
+      }
+      const passCheck = validatePasswordStrength(password);
+      if (!passCheck.valid) {
+        res.status(400).json({ error: passCheck.error });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const { signingSecret, vaultKey } = await getSigningContext();
+      const adminUser: ManagedUserRecord = {
+        id: `usr_admin_${crypto.randomBytes(6).toString('hex')}`,
+        username,
+        displayName,
+        role: 'Admin',
+        className: 'Admin IT SMKN 1 Sidayu',
+        major: 'UMUM',
+        nisnOrNip: 'ADM-001',
+        passwordHash: hashPassword(password),
+        encryptedPassword: encryptAdminPassword(password, vaultKey),
+        active: true,
+        mustChangePassword: false,
+        tokenVersion: 1,
+        createdBy: 'first-run-bootstrap',
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      };
+      store.users.push(adminUser);
+      await saveUsersStoreAsync(store);
+
+      const token = signSessionToken(adminUser, signingSecret);
+      res.status(201).json({
+        token,
+        user: sanitizeClientUser(adminUser),
       });
-      return;
-    }
-
-    const username = normalizeUsername(req.body?.username);
-    const displayName =
-      typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : '';
-    const password = req.body?.password;
-
-    if (!isValidUsername(username)) {
-      res.status(400).json({
-        error: 'Username/Email Admin tidak valid (3-80 karakter huruf/angka/titik/garis/at).',
-      });
-      return;
-    }
-    if (!displayName || displayName.length < 2) {
-      res.status(400).json({ error: 'Nama lengkap Admin minimal 2 karakter.' });
-      return;
-    }
-    const passCheck = validatePasswordStrength(password);
-    if (!passCheck.valid) {
-      res.status(400).json({ error: passCheck.error });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const adminUser: ManagedUserRecord = {
-      id: `usr_admin_${crypto.randomBytes(6).toString('hex')}`,
-      username,
-      displayName,
-      role: 'Admin',
-      className: 'Admin IT SMKN 1 Sidayu',
-      major: 'UMUM',
-      nisnOrNip: 'ADM-001',
-      passwordHash: hashPassword(password),
-      encryptedPassword: encryptAdminPassword(password),
-      active: true,
-      mustChangePassword: false,
-      tokenVersion: 1,
-      createdBy: 'first-run-bootstrap',
-      createdAt: now,
-      updatedAt: now,
-      lastLoginAt: now,
-    };
-    store.users.push(adminUser);
-    saveUsersStore(store);
-
-    const token = signSessionToken(adminUser);
-    res.status(201).json({
-      token,
-      user: sanitizeClientUser(adminUser),
-    });
-  });
+    })
+  );
 
   // 3. Managed Account Login (Username/NISN/NIP + Password) with Lockout
-  app.post('/api/auth/login', (req: Request, res: Response) => {
-    const username = normalizeUsername(req.body?.username);
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const clientIp = req.ip || 'unknown';
-    const lockKeys = [`ip:${clientIp}`, `user:${username || 'empty'}`, `pair:${clientIp}:${username}`];
+  app.post(
+    '/api/auth/login',
+    asyncHandler(async (req: Request, res: Response) => {
+      const username = normalizeUsername(req.body?.username);
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const clientIp = req.ip || 'unknown';
+      const lockKeys = [`ip:${clientIp}`, `user:${username || 'empty'}`, `pair:${clientIp}:${username}`];
 
-    const remaining = getLockoutRemainingSeconds(lockKeys);
-    if (remaining > 0) {
-      res.status(429).json({
-        error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${Math.ceil(remaining / 60)} menit.`,
+      const remaining = getLockoutRemainingSeconds(lockKeys);
+      if (remaining > 0) {
+        res.status(429).json({
+          error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${Math.ceil(remaining / 60)} menit.`,
+        });
+        return;
+      }
+
+      if (!username || !password) {
+        recordLoginFailure(lockKeys);
+        res.status(400).json({ error: 'Username/NISN/NIP dan kata sandi wajib diisi.' });
+        return;
+      }
+
+      const store = await ensureDefaultAdminSeedAsync();
+      const user = store.users.find((u) => u.username === username);
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        recordLoginFailure(lockKeys);
+        res.status(401).json({ error: 'Username/NISN/NIP atau kata sandi salah.' });
+        return;
+      }
+
+      if (!user.active) {
+        res.status(403).json({
+          error: 'Akun Anda sedang dinonaktifkan oleh Admin IT. Hubungi administrator sekolah.',
+        });
+        return;
+      }
+
+      clearLoginFailures(lockKeys);
+      user.lastLoginAt = new Date().toISOString();
+      await saveUsersStoreAsync(store);
+
+      const { signingSecret } = await getSigningContext();
+      const token = signSessionToken(user, signingSecret);
+      res.json({
+        token,
+        user: sanitizeClientUser(user),
       });
-      return;
-    }
-
-    if (!username || !password) {
-      recordLoginFailure(lockKeys);
-      res.status(400).json({ error: 'Username/NISN/NIP dan kata sandi wajib diisi.' });
-      return;
-    }
-
-    ensureDefaultAdminSeed();
-    const store = loadUsersStore();
-    const user = store.users.find((u) => u.username === username);
-    if (!user || !verifyPassword(password, user.passwordHash)) {
-      recordLoginFailure(lockKeys);
-      res.status(401).json({ error: 'Username/NISN/NIP atau kata sandi salah.' });
-      return;
-    }
-
-    if (!user.active) {
-      res.status(403).json({
-        error: 'Akun Anda sedang dinonaktifkan oleh Admin IT. Hubungi administrator sekolah.',
-      });
-      return;
-    }
-
-    clearLoginFailures(lockKeys);
-    user.lastLoginAt = new Date().toISOString();
-    saveUsersStore(store);
-
-    const token = signSessionToken(user);
-    res.json({
-      token,
-      user: sanitizeClientUser(user),
-    });
-  });
+    })
+  );
 
   // 4. Current Authenticated Caller Profile & Token Verification
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -901,206 +1129,336 @@ export function createLmsApiApp(): Express {
   });
 
   // 5. Authenticated Self-Service Password Change (Managed Accounts)
-  app.post('/api/auth/change-password', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    if (req.caller?.authType !== 'managed') {
-      res.status(400).json({
-        error: 'Akun Google menggunakan pengaturan sandi melalui Keamanan Akun Google Anda.',
+  app.post(
+    '/api/auth/change-password',
+    requireAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      if (req.caller?.authType !== 'managed') {
+        res.status(400).json({
+          error: 'Akun Google menggunakan pengaturan sandi melalui Keamanan Akun Google Anda.',
+        });
+        return;
+      }
+
+      const currentPassword =
+        typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      const store = await loadUsersStoreAsync();
+      const user = store.users.find((u) => u.id === req.caller?.uid);
+      if (!user || !user.active) {
+        res.status(404).json({ error: 'Akun pengguna tidak ditemukan atau nonaktif.' });
+        return;
+      }
+
+      if (!verifyPassword(currentPassword, user.passwordHash)) {
+        res.status(401).json({ error: 'Kata sandi saat ini tidak sesuai.' });
+        return;
+      }
+
+      if (currentPassword === newPassword) {
+        res.status(400).json({ error: 'Kata sandi baru harus berbeda dari kata sandi sebelumnya.' });
+        return;
+      }
+
+      const strength = validatePasswordStrength(newPassword);
+      if (!strength.valid) {
+        res.status(400).json({ error: strength.error });
+        return;
+      }
+
+      if (req.caller.tokenJti) {
+        revokedTokenJtis.set(req.caller.tokenJti, Date.now() + SESSION_TTL_MS);
+      }
+      const { signingSecret, vaultKey } = await getSigningContext();
+      user.passwordHash = hashPassword(newPassword);
+      user.encryptedPassword = encryptAdminPassword(newPassword, vaultKey);
+      user.mustChangePassword = false;
+      user.tokenVersion += 1;
+      user.updatedAt = new Date().toISOString();
+      await saveUsersStoreAsync(store);
+
+      const freshToken = signSessionToken(user, signingSecret);
+      res.json({
+        token: freshToken,
+        user: sanitizeClientUser(user),
       });
-      return;
-    }
-
-    const currentPassword =
-      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
-    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-
-    const store = loadUsersStore();
-    const user = store.users.find((u) => u.id === req.caller?.uid);
-    if (!user || !user.active) {
-      res.status(404).json({ error: 'Akun pengguna tidak ditemukan atau nonaktif.' });
-      return;
-    }
-
-    if (!verifyPassword(currentPassword, user.passwordHash)) {
-      res.status(401).json({ error: 'Kata sandi saat ini tidak sesuai.' });
-      return;
-    }
-
-    if (currentPassword === newPassword) {
-      res.status(400).json({ error: 'Kata sandi baru harus berbeda dari kata sandi sebelumnya.' });
-      return;
-    }
-
-    const strength = validatePasswordStrength(newPassword);
-    if (!strength.valid) {
-      res.status(400).json({ error: strength.error });
-      return;
-    }
-
-    if (req.caller.tokenJti) {
-      revokedTokenJtis.set(req.caller.tokenJti, Date.now() + SESSION_TTL_MS);
-    }
-    user.passwordHash = hashPassword(newPassword);
-    user.encryptedPassword = encryptAdminPassword(newPassword);
-    user.mustChangePassword = false;
-    user.tokenVersion += 1;
-    user.updatedAt = new Date().toISOString();
-    saveUsersStore(store);
-
-    const freshToken = signSessionToken(user);
-    res.json({
-      token: freshToken,
-      user: sanitizeClientUser(user),
-    });
-  });
+    })
+  );
 
   // ===========================================================================
   // ADMIN-ONLY USER, PASSWORD & ROLE MANAGEMENT ENDPOINTS
   // ===========================================================================
-  app.get('/api/admin/users', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const store = loadUsersStore();
-    const sorted = [...store.users]
-      .sort((a, b) => a.displayName.localeCompare(b.displayName))
-      .map(sanitizeAdminUser);
-    res.json({ users: sorted });
-  });
-
-  app.post('/api/admin/users', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    const username = normalizeUsername(req.body?.username);
-    const displayName =
-      typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : '';
-    const role = req.body?.role as ManagedRole;
-    const major = (req.body?.major as SchoolMajor) || 'TKJ';
-    const className =
-      typeof req.body?.className === 'string' && req.body.className.trim()
-        ? req.body.className.trim().slice(0, 60)
-        : 'X TKJ 1';
-    const nisnOrNip =
-      typeof req.body?.nisnOrNip === 'string' && req.body.nisnOrNip.trim()
-        ? req.body.nisnOrNip.trim().slice(0, 40)
-        : username;
-    const password = req.body?.password;
-    const mustChangePassword = req.body?.mustChangePassword !== false;
-
-    if (!isValidUsername(username)) {
-      res.status(400).json({
-        error: 'Username/NISN/NIP tidak valid (3-80 karakter: huruf, angka, titik, -, _, @).',
+  app.get(
+    '/api/admin/users',
+    requireAdmin,
+    asyncHandler(async (_req: AuthenticatedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const [store, { vaultKey }] = await Promise.all([
+        ensureDefaultAdminSeedAsync(),
+        getSigningContext(),
+      ]);
+      const sorted = [...store.users]
+        .sort((a, b) => a.displayName.localeCompare(b.displayName))
+        .map((u) => sanitizeAdminUser(u, vaultKey));
+      res.json({
+        users: sorted,
+        persistence: getPersistenceInfo(),
       });
-      return;
-    }
-    if (!displayName || displayName.length < 2) {
-      res.status(400).json({ error: 'Nama lengkap minimal 2 karakter.' });
-      return;
-    }
-    if (!VALID_ROLES.has(role)) {
-      res.status(400).json({ error: 'Role tidak valid.' });
-      return;
-    }
-    if (!VALID_MAJORS.has(major)) {
-      res.status(400).json({ error: 'Program keahlian tidak valid.' });
-      return;
-    }
-    const passCheck = validatePasswordStrength(password);
-    if (!passCheck.valid) {
-      res.status(400).json({ error: passCheck.error });
-      return;
-    }
+    })
+  );
 
-    const store = loadUsersStore();
-    if (store.users.some((u) => u.username === username)) {
-      res.status(409).json({ error: 'Username/NISN/NIP sudah terdaftar di sistem.' });
-      return;
-    }
+  app.post(
+    '/api/admin/users',
+    requireAdmin,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const username = normalizeUsername(req.body?.username);
+      const displayName =
+        typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : '';
+      const role = req.body?.role as ManagedRole;
+      const major = (req.body?.major as SchoolMajor) || 'TKJ';
+      const className =
+        typeof req.body?.className === 'string' && req.body.className.trim()
+          ? req.body.className.trim().slice(0, 60)
+          : 'X TKJ 1';
+      const nisnOrNip =
+        typeof req.body?.nisnOrNip === 'string' && req.body.nisnOrNip.trim()
+          ? req.body.nisnOrNip.trim().slice(0, 40)
+          : username;
+      const password = req.body?.password;
+      const mustChangePassword = req.body?.mustChangePassword !== false;
 
-    const now = new Date().toISOString();
-    const created: ManagedUserRecord = {
-      id: `usr_${crypto.randomBytes(6).toString('hex')}`,
-      username,
-      displayName,
-      role,
-      className,
-      major,
-      nisnOrNip,
-      passwordHash: hashPassword(password),
-      encryptedPassword: encryptAdminPassword(password),
-      active: true,
-      mustChangePassword,
-      tokenVersion: 1,
-      createdBy: req.caller?.username || 'admin',
-      createdAt: now,
-      updatedAt: now,
-    };
+      if (!isValidUsername(username)) {
+        res.status(400).json({
+          error: 'Username/NISN/NIP tidak valid (3-80 karakter: huruf, angka, titik, -, _, @).',
+        });
+        return;
+      }
+      if (!displayName || displayName.length < 2) {
+        res.status(400).json({ error: 'Nama lengkap minimal 2 karakter.' });
+        return;
+      }
+      if (!VALID_ROLES.has(role)) {
+        res.status(400).json({ error: 'Role tidak valid.' });
+        return;
+      }
+      if (!VALID_MAJORS.has(major)) {
+        res.status(400).json({ error: 'Program keahlian tidak valid.' });
+        return;
+      }
+      const passCheck = validatePasswordStrength(password);
+      if (!passCheck.valid) {
+        res.status(400).json({ error: passCheck.error });
+        return;
+      }
 
-    store.users.push(created);
-    saveUsersStore(store);
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(201).json({ user: sanitizeAdminUser(created) });
-  });
+      const [store, { vaultKey }] = await Promise.all([
+        ensureDefaultAdminSeedAsync(),
+        getSigningContext(),
+      ]);
+      if (store.users.some((u) => u.username === username)) {
+        res.status(409).json({ error: 'Username/NISN/NIP sudah terdaftar di sistem.' });
+        return;
+      }
 
-  app.patch('/api/admin/users/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    const targetId = String(req.params.id || '').trim();
-    const store = loadUsersStore();
-    const target = store.users.find((u) => u.id === targetId);
-    if (!target) {
-      res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
-      return;
-    }
+      const now = new Date().toISOString();
+      const created: ManagedUserRecord = {
+        id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+        username,
+        displayName,
+        role,
+        className,
+        major,
+        nisnOrNip,
+        passwordHash: hashPassword(password),
+        encryptedPassword: encryptAdminPassword(password, vaultKey),
+        active: true,
+        mustChangePassword,
+        tokenVersion: 1,
+        createdBy: req.caller?.username || 'admin',
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    const nextRole = req.body?.role !== undefined ? (req.body.role as ManagedRole) : target.role;
-    const nextActive = req.body?.active !== undefined ? Boolean(req.body.active) : target.active;
-    const nextMajor = req.body?.major !== undefined ? (req.body.major as SchoolMajor) : target.major;
+      store.users.push(created);
+      await saveUsersStoreAsync(store);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({ user: sanitizeAdminUser(created, vaultKey) });
+    })
+  );
 
-    if (!VALID_ROLES.has(nextRole)) {
-      res.status(400).json({ error: 'Role tidak valid.' });
-      return;
-    }
-    if (!VALID_MAJORS.has(nextMajor)) {
-      res.status(400).json({ error: 'Program keahlian tidak valid.' });
-      return;
-    }
+  app.post(
+    '/api/admin/users/import',
+    requireAdmin,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const items = Array.isArray(req.body?.users) ? req.body.users : null;
+      if (!items || items.length === 0) {
+        res.status(400).json({ error: 'Daftar akun untuk diimpor tidak boleh kosong.' });
+        return;
+      }
+      if (items.length > 500) {
+        res.status(400).json({ error: 'Maksimal 500 akun per sekali impor.' });
+        return;
+      }
 
-    const otherActiveAdmins = store.users.filter(
-      (u) => u.id !== target.id && u.role === 'Admin' && u.active
-    );
-    if (target.role === 'Admin' && (nextRole !== 'Admin' || !nextActive) && otherActiveAdmins.length === 0) {
-      res.status(400).json({
-        error: 'Tidak dapat menonaktifkan atau menurunkan role Admin aktif terakhir.',
+      const [store, { vaultKey }] = await Promise.all([
+        ensureDefaultAdminSeedAsync(),
+        getSigningContext(),
+      ]);
+
+      const existingUsernames = new Set(store.users.map((u) => u.username));
+      const now = new Date().toISOString();
+      let importedCount = 0;
+      let skippedCount = 0;
+
+      for (const rawItem of items) {
+        if (!rawItem || typeof rawItem !== 'object') {
+          skippedCount += 1;
+          continue;
+        }
+        const rec = rawItem as Record<string, unknown>;
+        const username = normalizeUsername(rec.username);
+        const displayName =
+          typeof rec.displayName === 'string' ? rec.displayName.trim().slice(0, 120) : '';
+        const role = VALID_ROLES.has(rec.role as ManagedRole)
+          ? (rec.role as ManagedRole)
+          : 'Siswa';
+        const major = VALID_MAJORS.has(rec.major as SchoolMajor)
+          ? (rec.major as SchoolMajor)
+          : 'TKJ';
+        const className =
+          typeof rec.className === 'string' && rec.className.trim()
+            ? rec.className.trim().slice(0, 60)
+            : 'X TKJ 1';
+        const nisnOrNip =
+          typeof rec.nisnOrNip === 'string' && rec.nisnOrNip.trim()
+            ? rec.nisnOrNip.trim().slice(0, 40)
+            : username;
+        const password = rec.password;
+        const passCheck = validatePasswordStrength(password);
+
+        if (
+          !isValidUsername(username) ||
+          !displayName ||
+          displayName.length < 2 ||
+          !passCheck.valid ||
+          existingUsernames.has(username)
+        ) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const plainPass = String(password);
+        store.users.push({
+          id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+          username,
+          displayName,
+          role,
+          className,
+          major,
+          nisnOrNip,
+          passwordHash: hashPassword(plainPass),
+          encryptedPassword: encryptAdminPassword(plainPass, vaultKey),
+          active: rec.active !== false,
+          mustChangePassword: rec.mustChangePassword !== false,
+          tokenVersion: 1,
+          createdBy: req.caller?.username || 'admin-import',
+          createdAt: now,
+          updatedAt: now,
+        });
+        existingUsernames.add(username);
+        importedCount += 1;
+      }
+
+      if (importedCount > 0) {
+        await saveUsersStoreAsync(store);
+      }
+
+      const sorted = [...store.users]
+        .sort((a, b) => a.displayName.localeCompare(b.displayName))
+        .map((u) => sanitizeAdminUser(u, vaultKey));
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        importedCount,
+        skippedCount,
+        users: sorted,
+        persistence: getPersistenceInfo(),
       });
-      return;
-    }
-    if (req.caller?.authType === 'managed' && req.caller.uid === target.id && !nextActive) {
-      res.status(400).json({ error: 'Anda tidak dapat menonaktifkan akun Anda sendiri.' });
-      return;
-    }
+    })
+  );
 
-    if (typeof req.body?.displayName === 'string' && req.body.displayName.trim().length >= 2) {
-      target.displayName = req.body.displayName.trim().slice(0, 120);
-    }
-    if (typeof req.body?.className === 'string' && req.body.className.trim().length >= 1) {
-      target.className = req.body.className.trim().slice(0, 60);
-    }
-    if (typeof req.body?.nisnOrNip === 'string' && req.body.nisnOrNip.trim().length >= 1) {
-      target.nisnOrNip = req.body.nisnOrNip.trim().slice(0, 40);
-    }
+  app.patch(
+    '/api/admin/users/:id',
+    requireAdmin,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const targetId = String(req.params.id || '').trim();
+      const [store, { vaultKey }] = await Promise.all([
+        loadUsersStoreAsync(),
+        getSigningContext(),
+      ]);
+      const target = store.users.find((u) => u.id === targetId);
+      if (!target) {
+        res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
+        return;
+      }
 
-    const securityChanged = target.role !== nextRole || target.active !== nextActive;
-    target.role = nextRole;
-    target.active = nextActive;
-    target.major = nextMajor;
-    if (securityChanged) {
-      target.tokenVersion += 1;
-    }
-    target.updatedAt = new Date().toISOString();
+      const nextRole = req.body?.role !== undefined ? (req.body.role as ManagedRole) : target.role;
+      const nextActive = req.body?.active !== undefined ? Boolean(req.body.active) : target.active;
+      const nextMajor = req.body?.major !== undefined ? (req.body.major as SchoolMajor) : target.major;
 
-    saveUsersStore(store);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ user: sanitizeAdminUser(target) });
-  });
+      if (!VALID_ROLES.has(nextRole)) {
+        res.status(400).json({ error: 'Role tidak valid.' });
+        return;
+      }
+      if (!VALID_MAJORS.has(nextMajor)) {
+        res.status(400).json({ error: 'Program keahlian tidak valid.' });
+        return;
+      }
+
+      const otherActiveAdmins = store.users.filter(
+        (u) => u.id !== target.id && u.role === 'Admin' && u.active
+      );
+      if (target.role === 'Admin' && (nextRole !== 'Admin' || !nextActive) && otherActiveAdmins.length === 0) {
+        res.status(400).json({
+          error: 'Tidak dapat menonaktifkan atau menurunkan role Admin aktif terakhir.',
+        });
+        return;
+      }
+      if (req.caller?.authType === 'managed' && req.caller.uid === target.id && !nextActive) {
+        res.status(400).json({ error: 'Anda tidak dapat menonaktifkan akun Anda sendiri.' });
+        return;
+      }
+
+      if (typeof req.body?.displayName === 'string' && req.body.displayName.trim().length >= 2) {
+        target.displayName = req.body.displayName.trim().slice(0, 120);
+      }
+      if (typeof req.body?.className === 'string' && req.body.className.trim().length >= 1) {
+        target.className = req.body.className.trim().slice(0, 60);
+      }
+      if (typeof req.body?.nisnOrNip === 'string' && req.body.nisnOrNip.trim().length >= 1) {
+        target.nisnOrNip = req.body.nisnOrNip.trim().slice(0, 40);
+      }
+
+      const securityChanged = target.role !== nextRole || target.active !== nextActive;
+      target.role = nextRole;
+      target.active = nextActive;
+      target.major = nextMajor;
+      if (securityChanged) {
+        target.tokenVersion += 1;
+      }
+      target.updatedAt = new Date().toISOString();
+
+      await saveUsersStoreAsync(store);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ user: sanitizeAdminUser(target, vaultKey) });
+    })
+  );
 
   app.post(
     '/api/admin/users/:id/reset-password',
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const targetId = String(req.params.id || '').trim();
       const newPassword = req.body?.newPassword;
       const mustChangePassword = req.body?.mustChangePassword !== false;
@@ -1111,7 +1469,10 @@ export function createLmsApiApp(): Express {
         return;
       }
 
-      const store = loadUsersStore();
+      const [store, { vaultKey }] = await Promise.all([
+        loadUsersStoreAsync(),
+        getSigningContext(),
+      ]);
       const target = store.users.find((u) => u.id === targetId);
       if (!target) {
         res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
@@ -1119,16 +1480,16 @@ export function createLmsApiApp(): Express {
       }
 
       target.passwordHash = hashPassword(newPassword);
-      target.encryptedPassword = encryptAdminPassword(newPassword);
+      target.encryptedPassword = encryptAdminPassword(newPassword, vaultKey);
       target.mustChangePassword = mustChangePassword;
       target.tokenVersion += 1;
       target.updatedAt = new Date().toISOString();
-      saveUsersStore(store);
+      await saveUsersStoreAsync(store);
 
       clearLoginFailures([`user:${target.username}`]);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ user: sanitizeAdminUser(target) });
-    }
+      res.json({ user: sanitizeAdminUser(target, vaultKey) });
+    })
   );
 
   const deletedUsersArchive = new Map<
@@ -1151,43 +1512,47 @@ export function createLmsApiApp(): Express {
     }
   };
 
-  app.delete('/api/admin/users/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-    const targetId = String(req.params.id || '').trim();
-    const store = loadUsersStore();
-    const idx = store.users.findIndex((u) => u.id === targetId);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
-      return;
-    }
+  app.delete(
+    '/api/admin/users/:id',
+    requireAdmin,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const targetId = String(req.params.id || '').trim();
+      const store = await loadUsersStoreAsync();
+      const idx = store.users.findIndex((u) => u.id === targetId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
+        return;
+      }
 
-    const target = store.users[idx];
-    if (req.caller?.authType === 'managed' && req.caller.uid === target.id) {
-      res.status(400).json({ error: 'Anda tidak dapat menghapus akun yang sedang aktif dipakai.' });
-      return;
-    }
-    const otherActiveAdmins = store.users.filter(
-      (u) => u.id !== target.id && u.role === 'Admin' && u.active
-    );
-    if (target.role === 'Admin' && otherActiveAdmins.length === 0) {
-      res.status(400).json({ error: 'Tidak dapat menghapus satu-satunya Admin aktif.' });
-      return;
-    }
+      const target = store.users[idx];
+      if (req.caller?.authType === 'managed' && req.caller.uid === target.id) {
+        res.status(400).json({ error: 'Anda tidak dapat menghapus akun yang sedang aktif dipakai.' });
+        return;
+      }
+      const otherActiveAdmins = store.users.filter(
+        (u) => u.id !== target.id && u.role === 'Admin' && u.active
+      );
+      if (target.role === 'Admin' && otherActiveAdmins.length === 0) {
+        res.status(400).json({ error: 'Tidak dapat menghapus satu-satunya Admin aktif.' });
+        return;
+      }
 
-    pruneDeletedUsersArchive();
-    deletedUsersArchive.set(target.id, {
-      record: { ...target },
-      expiresAt: Date.now() + DELETED_USER_TTL_MS,
-    });
+      pruneDeletedUsersArchive();
+      deletedUsersArchive.set(target.id, {
+        record: { ...target },
+        expiresAt: Date.now() + DELETED_USER_TTL_MS,
+      });
 
-    store.users.splice(idx, 1);
-    saveUsersStore(store);
-    res.json({ deleted: true, id: targetId, recoverable: true });
-  });
+      store.users.splice(idx, 1);
+      await saveUsersStoreAsync(store);
+      res.json({ deleted: true, id: targetId, recoverable: true });
+    })
+  );
 
   app.post(
     '/api/admin/users/:id/restore',
     requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const targetId = String(req.params.id || '').trim();
       pruneDeletedUsersArchive();
       const archived = deletedUsersArchive.get(targetId);
@@ -1198,7 +1563,10 @@ export function createLmsApiApp(): Express {
         return;
       }
 
-      const store = loadUsersStore();
+      const [store, { vaultKey }] = await Promise.all([
+        loadUsersStoreAsync(),
+        getSigningContext(),
+      ]);
       if (
         store.users.some(
           (u) => u.id === archived.record.id || u.username === archived.record.username
@@ -1214,11 +1582,11 @@ export function createLmsApiApp(): Express {
         updatedAt: new Date().toISOString(),
       };
       store.users.push(restored);
-      saveUsersStore(store);
+      await saveUsersStoreAsync(store);
       deletedUsersArchive.delete(targetId);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ user: sanitizeAdminUser(restored) });
-    }
+      res.json({ user: sanitizeAdminUser(restored, vaultKey) });
+    })
   );
 
   // 6. Authenticated Google Drive / Docs Link Validation
@@ -1306,19 +1674,24 @@ export function createLmsApiApp(): Express {
   });
 
   // 8. Authenticated System Architecture & Readiness Stats
-  app.get('/api/stats', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const store = loadUsersStore();
-    res.json({
-      user: req.caller,
-      databaseEngine: 'Cloud Firestore Enterprise',
-      databaseId: firebaseConfig?.firestoreDatabaseId || '',
-      driveIntegration: 'Tautan Google Drive Tervalidasi HTTPS (PDF, Video, Docs, Sheets)',
-      managedUsersActive: store.users.filter((u) => u.active).length,
-      maxConcurrentUsers: '1.000+ murid serentak',
-      uptimeSeconds: Math.round(process.uptime()),
-      serverTime: new Date().toISOString(),
-    });
-  });
+  app.get(
+    '/api/stats',
+    requireAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const store = await loadUsersStoreAsync();
+      res.json({
+        user: req.caller,
+        databaseEngine: 'Cloud Firestore Enterprise',
+        databaseId: firebaseConfig?.firestoreDatabaseId || '',
+        driveIntegration: 'Tautan Google Drive Tervalidasi HTTPS (PDF, Video, Docs, Sheets)',
+        managedUsersActive: store.users.filter((u) => u.active).length,
+        persistence: getPersistenceInfo(),
+        maxConcurrentUsers: '1.000+ murid serentak',
+        uptimeSeconds: Math.round(process.uptime()),
+        serverTime: new Date().toISOString(),
+      });
+    })
+  );
 
   // Ensure unmatched /api/* routes & JSON errors always return JSON (never HTML/plain text)
   app.use('/api', (_req: Request, res: Response) => {

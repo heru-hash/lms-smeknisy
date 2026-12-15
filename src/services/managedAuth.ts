@@ -18,6 +18,12 @@ export interface ManagedUserItem {
   adminViewPassword?: string | null;
 }
 
+export interface ManagedPersistenceInfo {
+  mode: 'cloud-kv' | 'local-disk' | 'ephemeral-tmp';
+  persistentCrossDevice: boolean;
+  label: string;
+}
+
 export interface ManagedSessionProfile extends CloudUserProfile {
   authType: 'managed' | 'google';
   username: string;
@@ -212,17 +218,72 @@ export async function changeManagedPassword(
 // ===========================================================================
 // ADMIN USER & ROLE MANAGEMENT API CLIENT
 // ===========================================================================
-export async function listManagedUsersAdmin(): Promise<ManagedUserItem[]> {
+export async function listManagedUsersWithMetaAdmin(): Promise<{
+  users: ManagedUserItem[];
+  persistence: ManagedPersistenceInfo | null;
+}> {
   const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/admin/users', { headers });
-  const data = await readJsonSafe<{ users?: ManagedUserItem[]; error?: string }>(
-    res,
-    'Gagal mengambil daftar pengguna sekolah.'
-  );
+  const res = await fetch('/api/admin/users', { headers, cache: 'no-store' });
+  const data = await readJsonSafe<{
+    users?: ManagedUserItem[];
+    persistence?: ManagedPersistenceInfo;
+    error?: string;
+  }>(res, 'Gagal mengambil daftar pengguna sekolah.');
   if (!res.ok) {
     throw new Error(data.error || 'Gagal mengambil daftar pengguna sekolah.');
   }
-  return data.users || [];
+  return {
+    users: data.users || [],
+    persistence: data.persistence || null,
+  };
+}
+
+export async function listManagedUsersAdmin(): Promise<ManagedUserItem[]> {
+  const result = await listManagedUsersWithMetaAdmin();
+  return result.users;
+}
+
+export interface ImportManagedUserInput {
+  username: string;
+  displayName: string;
+  role: CloudRole;
+  major: SchoolMajor;
+  className: string;
+  nisnOrNip: string;
+  password: string;
+  active?: boolean;
+  mustChangePassword?: boolean;
+}
+
+export async function importManagedUsersAdmin(users: ImportManagedUserInput[]): Promise<{
+  importedCount: number;
+  skippedCount: number;
+  users: ManagedUserItem[];
+  persistence: ManagedPersistenceInfo | null;
+}> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch('/api/admin/users/import', {
+    method: 'POST',
+    headers,
+    cache: 'no-store',
+    body: JSON.stringify({ users }),
+  });
+  const data = await readJsonSafe<{
+    importedCount?: number;
+    skippedCount?: number;
+    users?: ManagedUserItem[];
+    persistence?: ManagedPersistenceInfo;
+    error?: string;
+  }>(res, 'Gagal mengimpor cadangan daftar pengguna sekolah.');
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengimpor cadangan daftar pengguna sekolah.');
+  }
+  return {
+    importedCount: Number(data.importedCount || 0),
+    skippedCount: Number(data.skippedCount || 0),
+    users: data.users || [],
+    persistence: data.persistence || null,
+  };
 }
 
 export async function createManagedUserAdmin(input: {

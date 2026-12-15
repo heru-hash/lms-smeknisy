@@ -22,6 +22,9 @@ import {
   FileSpreadsheet,
   Printer,
   Share2,
+  Upload,
+  AlertTriangle,
+  FileJson,
 } from 'lucide-react';
 import { useToast } from './ToastContext';
 import {
@@ -33,10 +36,13 @@ import {
   updateUserRoleAsAdmin,
 } from '../services/firestoreLms';
 import {
+  ImportManagedUserInput,
+  ManagedPersistenceInfo,
   ManagedUserItem,
   createManagedUserAdmin,
   deleteManagedUserAdmin,
-  listManagedUsersAdmin,
+  importManagedUsersAdmin,
+  listManagedUsersWithMetaAdmin,
   resetManagedUserPasswordAdmin,
   restoreManagedUserAdmin,
   updateManagedUserAdmin,
@@ -142,13 +148,17 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   const [showExportPanel, setShowExportPanel] = useState(false);
   const [exportScope, setExportScope] = useState<'filtered' | 'all' | 'teachers' | 'students'>('filtered');
   const [exportIncludeInactive, setExportIncludeInactive] = useState(false);
+  const [persistenceInfo, setPersistenceInfo] = useState<ManagedPersistenceInfo | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const importFileRef = React.useRef<HTMLInputElement | null>(null);
 
   const loadAllUsers = async () => {
     setIsLoading(true);
     setNotice(null);
     try {
-      const managed = await listManagedUsersAdmin();
-      setManagedUsers(managed);
+      const result = await listManagedUsersWithMetaAdmin();
+      setManagedUsers(result.users);
+      setPersistenceInfo(result.persistence);
     } catch (err) {
       setNotice({
         type: 'error',
@@ -603,6 +613,150 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
     }
   };
 
+  const handleExportJsonBackup = () => {
+    if (exportUsersList.length === 0) {
+      setNotice({ type: 'error', text: 'Tidak ada akun pada kategori ekspor yang dipilih.' });
+      return;
+    }
+    const portableAccounts = exportUsersList
+      .filter((u) => typeof u.adminViewPassword === 'string' && u.adminViewPassword.length >= 8)
+      .map((u) => ({
+        username: u.username,
+        displayName: u.displayName,
+        role: u.role,
+        major: u.major,
+        className: u.className,
+        nisnOrNip: u.nisnOrNip,
+        password: u.adminViewPassword as string,
+        active: u.active,
+        mustChangePassword: u.mustChangePassword,
+      }));
+
+    if (portableAccounts.length === 0) {
+      setNotice({
+        type: 'error',
+        text: 'Belum ada akun dengan kata sandi tersimpan untuk dicadangkan. Reset sandi atau tambah akun terlebih dahulu.',
+      });
+      return;
+    }
+
+    const payload = JSON.stringify(
+      {
+        school: 'SMKN 1 Sidayu Gresik',
+        exportedAt: new Date().toISOString(),
+        users: portableAccounts,
+      },
+      null,
+      2
+    );
+    const fileName = `cadangan-akun-lms-smkn1sidayu-${exportDateStamp}.json`;
+    triggerDownload(fileName, payload, 'application/json;charset=utf-8;');
+    setNotice({
+      type: 'success',
+      text: `Cadangan JSON berisi ${portableAccounts.length} akun berhasil diunduh (${fileName}). File ini bisa diimpor ulang di perangkat/deployment mana saja.`,
+    });
+  };
+
+  const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setNotice(null);
+    setIsImporting(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const rawList = Array.isArray(parsed)
+        ? parsed
+        : parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray((parsed as { users?: unknown[] }).users)
+        ? (parsed as { users: unknown[] }).users
+        : null;
+
+      if (!rawList || rawList.length === 0) {
+        throw new Error('Format file cadangan JSON tidak valid atau daftar akun kosong.');
+      }
+
+      const validRows: ImportManagedUserInput[] = [];
+      let malformedCount = 0;
+
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') {
+          malformedCount += 1;
+          continue;
+        }
+        const rec = item as Record<string, unknown>;
+        const username = typeof rec.username === 'string' ? rec.username.trim().toLowerCase() : '';
+        const displayName = typeof rec.displayName === 'string' ? rec.displayName.trim() : '';
+        const password = typeof rec.password === 'string' ? rec.password : '';
+        const role = ROLES.includes(rec.role as CloudRole) ? (rec.role as CloudRole) : 'Siswa';
+        const major = MAJORS.includes(rec.major as SchoolMajor)
+          ? (rec.major as SchoolMajor)
+          : 'TKJ';
+        const className =
+          typeof rec.className === 'string' && rec.className.trim()
+            ? rec.className.trim()
+            : 'X TKJ 1';
+        const nisnOrNip =
+          typeof rec.nisnOrNip === 'string' && rec.nisnOrNip.trim()
+            ? rec.nisnOrNip.trim()
+            : username;
+
+        if (
+          username.length < 3 ||
+          displayName.length < 2 ||
+          password.length < 8 ||
+          !/[a-zA-Z]/.test(password) ||
+          !/[0-9]/.test(password)
+        ) {
+          malformedCount += 1;
+          continue;
+        }
+
+        validRows.push({
+          username,
+          displayName,
+          role,
+          major,
+          className,
+          nisnOrNip,
+          password,
+          active: rec.active !== false,
+          mustChangePassword: rec.mustChangePassword !== false,
+        });
+      }
+
+      if (validRows.length === 0) {
+        throw new Error(
+          'Tidak ada data akun yang memenuhi syarat untuk diimpor (pastikan username dan sandi min. 8 huruf & angka).'
+        );
+      }
+
+      const result = await importManagedUsersAdmin(validRows);
+      setManagedUsers(result.users);
+      if (result.persistence) {
+        setPersistenceInfo(result.persistence);
+      }
+
+      const totalSkipped = result.skippedCount + malformedCount;
+      setNotice({
+        type: 'success',
+        text: `Impor selesai: ${result.importedCount} akun berhasil ditambahkan${
+          totalSkipped > 0 ? `, ${totalSkipped} dilewati (sudah terdaftar/tidak lengkap)` : ''
+        }.`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal membaca file cadangan JSON.',
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full flex flex-col max-h-[92vh] overflow-hidden">
@@ -706,6 +860,25 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-sm">
+          {persistenceInfo?.mode === 'ephemeral-tmp' && (
+            <div className="p-4 rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 text-xs flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-1.5 leading-relaxed">
+                <p className="font-bold">
+                  Penyimpanan Cloud Lintas Perangkat Belum Terhubung (Mode Sementara Serverless)
+                </p>
+                <p>
+                  Akun baru yang ditambahkan di server tanpa database Redis/KV hanya tersimpan sementara dan tidak akan sinkron ketika dibuka dari perangkat lain. Untuk sinkronisasi permanen lintas HP &amp; komputer di Vercel:
+                </p>
+                <ol className="list-decimal pl-4 space-y-0.5 font-medium text-amber-900">
+                  <li>Buka proyek Anda di Dashboard Vercel lalu masuk ke tab <strong>Storage</strong>.</li>
+                  <li>Tambahkan <strong>Upstash Redis / Vercel KV</strong> dan hubungkan ke proyek ini agar variabel <code className="px-1 py-0.5 rounded bg-amber-100 font-mono">KV_REST_API_URL</code> terpasang otomatis.</li>
+                  <li>Lakukan <strong>Redeploy</strong> satu kali, atau gunakan fitur <strong>Cadangan (.json)</strong> di menu Ekspor untuk memindahkan akun.</li>
+                </ol>
+              </div>
+            </div>
+          )}
+
           {notice && (
             <div
               role="alert"
@@ -1025,6 +1198,32 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                       >
                         <Copy className="w-3.5 h-3.5 text-[#059669]" />
                         <span>Salin Teks Siap Bagikan</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleExportJsonBackup}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+                      >
+                        <FileJson className="w-3.5 h-3.5 text-[#059669]" />
+                        <span>Unduh Cadangan (.json)</span>
+                      </button>
+
+                      <input
+                        ref={importFileRef}
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(e) => void handleImportJsonFile(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={isImporting}
+                        onClick={() => importFileRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50 text-[#047857] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{isImporting ? 'Mengimpor...' : 'Pulihkan / Impor (.json)'}</span>
                       </button>
                     </div>
                   </div>
