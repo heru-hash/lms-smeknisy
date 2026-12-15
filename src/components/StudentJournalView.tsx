@@ -1446,7 +1446,7 @@ export const StudentJournalView: React.FC<StudentJournalViewProps> = ({
                           </button>
 
                           {openPklMenuId === entry.id && (
-                            <div className="absolute right-0 top-full mt-1.5 z-30 w-52 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 text-xs">
+                            <div className="absolute right-0 top-full mt-1.5 z-30 w-52 max-w-[calc(100vw-2.5rem)] bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 text-xs">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1550,7 +1550,7 @@ export const StudentJournalView: React.FC<StudentJournalViewProps> = ({
                 </button>
 
                 {isMethodMenuOpen && (
-                  <div className="absolute right-0 top-full mt-2 z-30 w-72 bg-white rounded-2xl border border-slate-200 shadow-2xl py-2">
+                  <div className="absolute right-0 top-full mt-2 z-30 w-72 max-w-[calc(100vw-2.5rem)] bg-white rounded-2xl border border-slate-200 shadow-2xl py-2">
                     <div className="px-4 py-2 border-b border-slate-100">
                       <p className="text-xs font-bold text-slate-900">Pilih Template Refleksi Formal</p>
                       <p className="text-[11px] text-slate-500">
@@ -1782,7 +1782,7 @@ export const StudentJournalView: React.FC<StudentJournalViewProps> = ({
                           </button>
 
                           {openReflectionMenuId === entry.id && (
-                            <div className="absolute right-0 top-full mt-1.5 z-30 w-52 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 text-xs">
+                            <div className="absolute right-0 top-full mt-1.5 z-30 w-52 max-w-[calc(100vw-2.5rem)] bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 text-xs">
                               <button
                                 type="button"
                                 onClick={() => {

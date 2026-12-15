@@ -310,19 +310,38 @@ function hasActiveAdmin(store: ManagedUsersFile): boolean {
   return store.users.some((u) => u.role === 'Admin' && u.active);
 }
 
-function ensureOptionalEnvAdminSeed(): void {
-  const envPass = process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim();
-  if (!envPass) return;
+const DEFAULT_ADMIN_SCRYPT_HASH =
+  'dc8578d7fa871d306223d8d7122f03c5:2a7034f6bc5ed001040c880beca94899b8ccff6e9ba30063b79ce51722b56f80eef9822b711908f868764d9f24708b91d031a8a757b99e65bf6cf82cf3c83b1d';
+
+function ensureDefaultAdminSeed(): void {
   const store = loadUsersStore();
-  if (hasActiveAdmin(store)) return;
-  const check = validatePasswordStrength(envPass);
-  if (!check.valid) {
+  const envPass = process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim();
+  const envCheck = envPass ? validatePasswordStrength(envPass) : { valid: false };
+
+  if (envPass && !envCheck.valid) {
     console.warn(
       'ADMIN_BOOTSTRAP_PASSWORD diabaikan karena tidak memenuhi syarat kekuatan sandi (min 8 karakter, huruf & angka).'
     );
+  }
+
+  const existingDefaultAdmin = store.users.find(
+    (u) => u.username === 'admin@smkn1sidayu.sch.id' && u.role === 'Admin' && u.active
+  );
+
+  if (existingDefaultAdmin && envPass && envCheck.valid && existingDefaultAdmin.createdBy === 'system-default') {
+    existingDefaultAdmin.passwordHash = hashPassword(envPass);
+    existingDefaultAdmin.encryptedPassword = encryptAdminPassword(envPass);
+    existingDefaultAdmin.createdBy = 'system-env';
+    existingDefaultAdmin.updatedAt = new Date().toISOString();
+    saveUsersStore(store);
     return;
   }
+
+  if (hasActiveAdmin(store)) return;
+
   const now = new Date().toISOString();
+  const useEnvPass = Boolean(envPass && envCheck.valid);
+
   store.users.push({
     id: `usr_admin_${crypto.randomBytes(6).toString('hex')}`,
     username: 'admin@smkn1sidayu.sch.id',
@@ -331,12 +350,12 @@ function ensureOptionalEnvAdminSeed(): void {
     className: 'Admin IT & Tata Usaha',
     major: 'UMUM',
     nisnOrNip: 'ADM-001',
-    passwordHash: hashPassword(envPass),
-    encryptedPassword: encryptAdminPassword(envPass),
+    passwordHash: useEnvPass && envPass ? hashPassword(envPass) : DEFAULT_ADMIN_SCRYPT_HASH,
+    encryptedPassword: useEnvPass && envPass ? encryptAdminPassword(envPass) : undefined,
     active: true,
     mustChangePassword: false,
     tokenVersion: 1,
-    createdBy: 'system-env',
+    createdBy: useEnvPass ? 'system-env' : 'system-default',
     createdAt: now,
     updatedAt: now,
   });
@@ -671,7 +690,7 @@ function parseDriveUrl(rawUrl: string) {
 }
 
 export function createLmsApiApp(): Express {
-  ensureOptionalEnvAdminSeed();
+  ensureDefaultAdminSeed();
 
   const app = express();
   app.disable('x-powered-by');
@@ -732,6 +751,7 @@ export function createLmsApiApp(): Express {
 
   // 1. Public Health & Bootstrap Status
   app.get('/api/health', (_req: Request, res: Response) => {
+    ensureDefaultAdminSeed();
     const store = loadUsersStore();
     res.json({
       status: 'ok',
@@ -746,6 +766,7 @@ export function createLmsApiApp(): Express {
   });
 
   app.get('/api/auth/bootstrap-status', (_req: Request, res: Response) => {
+    ensureDefaultAdminSeed();
     const store = loadUsersStore();
     res.json({
       needsBootstrap: !hasActiveAdmin(store),
@@ -833,6 +854,7 @@ export function createLmsApiApp(): Express {
       return;
     }
 
+    ensureDefaultAdminSeed();
     const store = loadUsersStore();
     const user = store.users.find((u) => u.username === username);
     if (!user || !verifyPassword(password, user.passwordHash)) {

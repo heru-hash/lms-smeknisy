@@ -1,10 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { signInWithGoogleWorkspace } from '../firebase';
 import { SchoolLogo } from './SchoolLogo';
 import {
   ManagedSessionProfile,
-  bootstrapFirstAdmin,
-  fetchBootstrapStatus,
   loginManagedAccount,
 } from '../services/managedAuth';
 import {
@@ -20,7 +18,6 @@ import {
   Cloud,
   HardDrive,
   FileSpreadsheet,
-  CheckCircle2,
 } from 'lucide-react';
 
 interface LoginViewProps {
@@ -43,29 +40,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [showForgotHelp, setShowForgotHelp] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [bgLoadError, setBgLoadError] = useState(false);
-
-  // First-run Admin bootstrap state (active only when no Admin exists yet)
-  const [checkingBootstrap, setCheckingBootstrap] = useState(true);
-  const [needsBootstrap, setNeedsBootstrap] = useState(false);
-  const [bootUsername, setBootUsername] = useState('admin@smkn1sidayu.sch.id');
-  const [bootDisplayName, setBootDisplayName] = useState('Admin IT SMKN 1 Sidayu');
-  const [bootPassword, setBootPassword] = useState('');
-  const [bootConfirmPassword, setBootConfirmPassword] = useState('');
-  const [showBootPassword, setShowBootPassword] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    fetchBootstrapStatus()
-      .then((res) => {
-        if (active) setNeedsBootstrap(res.needsBootstrap);
-      })
-      .finally(() => {
-        if (active) setCheckingBootstrap(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const visibleGoogleError = googleError || authError || null;
 
@@ -129,33 +103,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
-  const handleBootstrapSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    if (bootPassword !== bootConfirmPassword) {
-      setFormError('Konfirmasi kata sandi Admin tidak cocok.');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const profile = await bootstrapFirstAdmin({
-        username: bootUsername.trim(),
-        displayName: bootDisplayName.trim(),
-        password: bootPassword,
-      });
-      setBootPassword('');
-      setBootConfirmPassword('');
-      onManagedLoginSuccess(profile);
-    } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Gagal membuat akun Admin awal.'
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   return (
     <div className="relative min-h-screen w-full bg-[#0F172A] flex flex-col justify-between font-sans text-slate-900 overflow-x-hidden">
       {/* Campus Background Photo & Measured High-Contrast Scrim */}
@@ -207,226 +154,111 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </p>
         </div>
 
-        {/* First-Run Bootstrap OR Standard Admin-Managed Credential Login */}
-        <section className="bg-white/95 backdrop-blur-xl rounded-3xl border border-white/80 ring-1 ring-slate-950/10 shadow-[0_24px_56px_-12px_rgba(15,23,42,0.45)] p-6 mb-4 space-y-5">
-          {checkingBootstrap ? (
-            <div className="py-8 flex items-center justify-center gap-2.5 text-sm text-slate-600">
-              <Loader2 className="w-4 h-4 animate-spin text-[#059669]" />
-              <span>Memeriksa status keamanan server...</span>
-            </div>
-          ) : needsBootstrap ? (
-            <form onSubmit={handleBootstrapSubmit} className="space-y-4">
-              <div className="flex items-start gap-3 pb-3 border-b border-slate-100">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-200 text-[#047857] flex items-center justify-center shrink-0">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                    Aktivasi Awal Akun Admin IT
-                  </h2>
-                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                    Belum ada Admin terdaftar di server ini. Buat akun Administrator pertama untuk mengelola akun Murid, Guru, Wali Kelas, dan Kepala Sekolah.
-                  </p>
-                </div>
-              </div>
-
-              {formError && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
-
-              <div className="space-y-3 text-sm">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Username / Email Admin IT
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={bootUsername}
-                    onChange={(e) => setBootUsername(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Nama Lengkap Admin
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={bootDisplayName}
-                    onChange={(e) => setBootDisplayName(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Kata Sandi Admin (min. 8 huruf &amp; angka)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showBootPassword ? 'text' : 'password'}
-                        required
-                        value={bootPassword}
-                        onChange={(e) => setBootPassword(e.target.value)}
-                        placeholder="Buat sandi kuat"
-                        className="w-full min-h-[42px] pl-3.5 pr-9 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowBootPassword((p) => !p)}
-                        className="absolute right-2.5 top-2.5 text-slate-500 cursor-pointer"
-                      >
-                        {showBootPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Ulangi Kata Sandi
-                    </label>
-                    <input
-                      type={showBootPassword ? 'text' : 'password'}
-                      required
-                      value={bootConfirmPassword}
-                      onChange={(e) => setBootConfirmPassword(e.target.value)}
-                      placeholder="Ketik ulang sandi"
-                      className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full min-h-[46px] py-2.5 px-4 bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+        {/* Standard Admin-Managed Credential Login */}
+        <section className="bg-white/95 backdrop-blur-xl rounded-3xl border border-white/80 ring-1 ring-slate-950/10 shadow-[0_24px_56px_-12px_rgba(15,23,42,0.45)] p-6 sm:p-7 mb-4">
+          <form onSubmit={handleManagedSubmit} className="space-y-4">
+            {formError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2"
               >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Mengaktifkan Admin...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Simpan Admin Pertama &amp; Masuk</span>
-                  </>
-                )}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleManagedSubmit} className="space-y-4">
-              {formError && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{formError}</span>
+              </div>
+            )}
 
-              <div className="space-y-3.5">
-                <div>
+            <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="login-identifier"
+                  className="block text-xs font-semibold text-slate-800 mb-1.5"
+                >
+                  Username / NISN / NIP / Email Sekolah
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
+                  <input
+                    id="login-identifier"
+                    type="text"
+                    value={identifier}
+                    onChange={(e) => {
+                      setIdentifier(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    placeholder="Masukkan username, email sekolah, NISN, atau NIP"
+                    autoComplete="username"
+                    className="w-full min-h-[44px] pl-10 pr-4 py-2 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
                   <label
-                    htmlFor="login-identifier"
-                    className="block text-xs font-semibold text-slate-800 mb-1.5"
+                    htmlFor="login-password"
+                    className="text-xs font-semibold text-slate-800"
                   >
-                    Username / NISN / NIP / Email Sekolah
+                    Kata Sandi
                   </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
-                    <input
-                      id="login-identifier"
-                      type="text"
-                      value={identifier}
-                      onChange={(e) => {
-                        setIdentifier(e.target.value);
-                        if (formError) setFormError(null);
-                      }}
-                      placeholder="Masukkan username, NISN, atau NIP"
-                      autoComplete="username"
-                      className="w-full min-h-[44px] pl-10 pr-4 py-2 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowForgotHelp((prev) => !prev)}
+                    className="text-xs font-medium text-[#047857] hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    <span>Lupa sandi?</span>
+                  </button>
                 </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label
-                      htmlFor="login-password"
-                      className="text-xs font-semibold text-slate-800"
-                    >
-                      Kata Sandi
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowForgotHelp((prev) => !prev)}
-                      className="text-xs font-medium text-[#047857] hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <HelpCircle className="w-3.5 h-3.5" />
-                      <span>Lupa sandi?</span>
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
-                    <input
-                      id="login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        if (formError) setFormError(null);
-                      }}
-                      placeholder="Masukkan kata sandi dari Admin"
-                      autoComplete="current-password"
-                      className="w-full min-h-[44px] pl-10 pr-10 py-2 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      aria-label={showPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
-                      className="absolute right-3 top-3 text-slate-500 hover:text-slate-800 cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    placeholder="Masukkan kata sandi"
+                    autoComplete="current-password"
+                    className="w-full min-h-[44px] pl-10 pr-10 py-2 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
+                    className="absolute right-3 top-3 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
+            </div>
 
-              {showForgotHelp && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-slate-700 leading-relaxed">
-                  <strong>Keamanan Akun Sekolah:</strong> Pendaftaran dan reset kata sandi hanya dapat dilakukan oleh <strong>Admin IT SMKN 1 Sidayu</strong>. Hubungi administrator sekolah untuk mendapatkan atau mereset kata sandi baru.
-                </div>
+            {showForgotHelp && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-slate-700 leading-relaxed">
+                <strong>Keamanan Akun Sekolah:</strong> Pendaftaran dan reset kata sandi hanya dapat dilakukan oleh <strong>Admin IT SMKN 1 Sidayu</strong>. Hubungi administrator sekolah untuk mendapatkan atau mereset kata sandi baru.
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full min-h-[46px] py-2.5 px-4 bg-[#059669] hover:bg-[#047857] disabled:opacity-70 text-white font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {isLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Memverifikasi Kredensial...</span>
+                </>
+              ) : (
+                <>
+                  <span>Masuk ke LMS</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
               )}
-
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full min-h-[46px] py-2.5 px-4 bg-[#059669] hover:bg-[#047857] disabled:opacity-70 text-white font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Memverifikasi Kredensial...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Masuk ke LMS</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </form>
-          )}
+            </button>
+          </form>
         </section>
 
         {/* Cloud Database + Google Workspace Sign-In Card */}

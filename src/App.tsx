@@ -189,7 +189,7 @@ export default function App() {
                 onLogout={handleLogout}
               />
 
-              <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-6">
+              <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-8 pb-8">
                 <MainViews
                   currentTab={currentTab}
                   activeRole={activeRole}
@@ -203,7 +203,7 @@ export default function App() {
                 />
               </main>
 
-              <footer className="bg-white/70 backdrop-blur-md text-slate-500 border-t border-slate-200/80 mt-auto pt-5 pb-24 sm:pb-28">
+              <footer className="bg-white/70 backdrop-blur-md text-slate-500 border-t border-slate-200/80 mt-auto pt-5 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:pb-28">
                 <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2.5">
                     <SchoolLogo size="sm" className="h-6 w-auto" />

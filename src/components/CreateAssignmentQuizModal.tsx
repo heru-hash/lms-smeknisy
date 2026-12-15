@@ -19,8 +19,11 @@ import {
   ChevronLeft,
   Sliders,
   Check,
+  HardDrive,
 } from 'lucide-react';
 import { useToast } from './ToastContext';
+import { GoogleDrivePickerModal } from './GoogleDrivePickerModal';
+import type { DriveFileItem } from '../services/googleWorkspace';
 
 export type AKMQuestionType =
   | 'pilihan_ganda'
@@ -212,6 +215,7 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadTarget, setUploadTarget] = useState<{ qId: number; optId?: string } | null>(null);
+  const [isDrivePickerOpen, setIsDrivePickerOpen] = useState(false);
 
   if (!isOpen) return null;
 
@@ -428,13 +432,13 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
         />
 
         {/* Clean Light Header */}
-        <header className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
-          <div className="flex items-center gap-3">
+        <header className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 bg-white">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <div className="flex bg-slate-100 p-1 rounded-xl">
               <button
                 type="button"
                 onClick={() => setActiveTab('quiz')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'quiz' ? 'bg-white text-[#047857] shadow-2xs' : 'text-slate-600'
                 }`}
               >
@@ -444,7 +448,7 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('assignment')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'assignment' ? 'bg-white text-[#047857] shadow-2xs' : 'text-slate-600'
                 }`}
               >
@@ -452,10 +456,10 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
                 <span>Tugas Praktik</span>
               </button>
             </div>
-            <span className="hidden sm:inline text-xs text-slate-500">{currentCourseName}</span>
+            <span className="hidden md:inline text-xs text-slate-500 truncate">{currentCourseName}</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {activeTab === 'quiz' && onTestRunQuiz && (
               <button
                 type="button"
@@ -469,7 +473,7 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
             <button
               type="button"
               onClick={() => handleSave('Draf')}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               <span>Draf</span>
@@ -579,13 +583,23 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
                     e.target.value = '';
                   }}
                 />
-                <label
-                  htmlFor="assignment-modal-file"
-                  className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 hover:border-emerald-400 hover:bg-emerald-50/40 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
-                >
-                  <Upload className="w-4 h-4 text-[#059669]" />
-                  <span>{asgAttachmentName ? 'Ganti file lampiran tugas' : 'Pilih file PDF, Word, Gambar, dll.'}</span>
-                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label
+                    htmlFor="assignment-modal-file"
+                    className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 hover:border-emerald-400 hover:bg-emerald-50/40 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-4 h-4 text-[#059669] shrink-0" />
+                    <span>{asgAttachmentName ? 'Ganti file lokal' : 'Pilih dari perangkat'}</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setIsDrivePickerOpen(true)}
+                    className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-xs font-semibold text-[#047857] cursor-pointer transition-colors"
+                  >
+                    <HardDrive className="w-4 h-4 shrink-0" />
+                    <span>Pilih / Unggah Google Drive</span>
+                  </button>
+                </div>
                 {asgAttachmentName && (
                   <div className="mt-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
                     <span className="font-semibold text-[#047857] truncate">
@@ -1137,6 +1151,21 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
           )}
         </div>
       </div>
+
+      <GoogleDrivePickerModal
+        isOpen={isDrivePickerOpen}
+        onClose={() => setIsDrivePickerOpen(false)}
+        title="Pilih atau Unggah Berkas Tugas ke Google Drive"
+        initialFilter="all"
+        onSelectFile={(file: DriveFileItem) => {
+          setAsgAttachmentName(file.name);
+          setAsgAttachmentUrl(file.webViewLink || file.previewUrl);
+          setAsgAttachmentType(file.fileType || 'DRIVE');
+          setAsgAttachmentSize(file.sizeLabel || 'Google Drive');
+          showToast(`Berkas "${file.name}" ditautkan dari Google Drive.`);
+          setIsDrivePickerOpen(false);
+        }}
+      />
     </div>
   );
 };

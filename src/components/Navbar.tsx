@@ -221,17 +221,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <>
       {/* Clean Translucent Top Header */}
-      <header className="relative md:sticky md:top-0 z-30 bg-white/75 backdrop-blur-xl border-b border-slate-200/70">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-14 sm:h-16 gap-4">
+      <header className="sticky top-0 z-30 bg-white/80 backdrop-blur-xl border-b border-slate-200/70">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between h-14 sm:h-16 gap-2 sm:gap-4">
             {/* Zone 1: Brand Wordmark */}
             <button
               type="button"
               onClick={() => onSelectTab('dashboard')}
-              className="flex items-center gap-2.5 cursor-pointer select-none shrink-0 text-left"
+              className="flex items-center gap-2 sm:gap-2.5 cursor-pointer select-none min-w-0 text-left"
             >
-              <SchoolLogo size="navbar" className="max-h-[32px]" />
-              <span className="font-extrabold text-base sm:text-lg tracking-tight text-slate-900 whitespace-nowrap">
+              <SchoolLogo size="navbar" className="max-h-[30px] sm:max-h-[32px] shrink-0" />
+              <span className="font-extrabold text-sm sm:text-lg tracking-tight text-slate-900 truncate">
                 LMS SMKN 1 Sidayu
               </span>
             </button>
@@ -244,14 +244,14 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
 
             {/* Zone 3: Quick Actions & Account */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {isActualAdmin && onOpenAdminUsersModal && (
                 <button
                   type="button"
                   onClick={onOpenAdminUsersModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-[#047857] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-[#047857] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <ShieldCheck className="w-4 h-4" />
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
                   <span className="hidden sm:inline">Kelola User &amp; Role</span>
                   <span className="sm:hidden">User</span>
                 </button>
@@ -260,15 +260,17 @@ export const Navbar: React.FC<NavbarProps> = ({
               {(activeRole === 'Admin' ||
                 activeRole === 'Superadmin' ||
                 activeRole === 'Guru' ||
-                activeRole === 'Wali Kelas') &&
+                activeRole === 'Wali Kelas' ||
+                activeRole === 'Kepala Sekolah') &&
                 onOpenSheetsModal && (
                   <button
                     type="button"
                     onClick={onOpenSheetsModal}
-                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200/80 bg-white/80 hover:bg-emerald-50 hover:border-emerald-300 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border border-slate-200/80 bg-white/80 hover:bg-emerald-50 hover:border-emerald-300 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <FileSpreadsheet className="w-4 h-4 text-[#059669]" />
-                    <span>Drive &amp; Sheets</span>
+                    <FileSpreadsheet className="w-4 h-4 text-[#059669] shrink-0" />
+                    <span className="hidden md:inline">Drive &amp; Sheets</span>
+                    <span className="md:hidden">Drive</span>
                   </button>
                 )}
 
@@ -289,7 +291,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </button>
 
                 {notificationsOpen && (
-                  <div className="absolute right-0 mt-2 w-80 rounded-2xl bg-white/95 backdrop-blur-xl text-slate-800 shadow-xl border border-slate-200 py-2 z-50">
+                  <div className="fixed left-3 right-3 top-16 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-80 rounded-2xl bg-white/95 backdrop-blur-xl text-slate-800 shadow-xl border border-slate-200 py-2 max-h-[calc(100dvh-7rem)] overflow-y-auto z-50">
                     <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
                       <h3 className="font-bold text-sm text-slate-900">Notifikasi</h3>
                       {unreadCount > 0 && (
@@ -353,7 +355,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </button>
 
                 {userDropdownOpen && (
-                  <div className="absolute right-0 mt-2 w-68 rounded-2xl bg-white/95 backdrop-blur-xl text-slate-800 shadow-xl border border-slate-200 py-1.5 z-50">
+                  <div className="fixed left-3 right-3 top-16 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-72 rounded-2xl bg-white/95 backdrop-blur-xl text-slate-800 shadow-xl border border-slate-200 py-1.5 max-h-[calc(100dvh-7rem)] overflow-y-auto z-50">
                     <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/80">
                       <p className="text-sm font-bold text-slate-900">{userInfo.name}</p>
                       <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
@@ -426,7 +428,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                       {(activeRole === 'Superadmin' ||
                         activeRole === 'Admin' ||
                         activeRole === 'Guru' ||
-                        activeRole === 'Wali Kelas') &&
+                        activeRole === 'Wali Kelas' ||
+                        activeRole === 'Kepala Sekolah') &&
                         onOpenSheetsModal && (
                           <button
                             type="button"
@@ -508,12 +511,12 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Modern Floating Translucent Bottom Navigation Dock */}
       <nav
         aria-label="Navigasi utama LMS"
-        className={`fixed bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.25rem)] ${
+        className={`fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] sm:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-0.75rem)] sm:w-[calc(100%-1.5rem)] ${
           dockItems.length === 7 ? 'max-w-2xl' : 'max-w-xl'
         }`}
       >
         <div
-          className={`bg-white/65 backdrop-blur-2xl border border-white/80 ring-1 ring-slate-900/8 shadow-[0_14px_40px_-8px_rgba(15,23,42,0.18)] rounded-2xl px-1.5 sm:px-2 py-1.5 grid ${
+          className={`bg-white/75 backdrop-blur-2xl border border-white/80 ring-1 ring-slate-900/8 shadow-[0_14px_40px_-8px_rgba(15,23,42,0.18)] rounded-2xl px-1 sm:px-2 py-1.5 grid ${
             dockItems.length === 7 ? 'grid-cols-7' : 'grid-cols-6'
           } gap-0.5 sm:gap-1`}
         >
@@ -525,19 +528,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative flex flex-col items-center justify-center min-h-[46px] px-1 py-1.5 rounded-xl transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`relative min-w-0 flex flex-col items-center justify-center min-h-[46px] px-0.5 sm:px-1.5 py-1.5 rounded-xl transition-all duration-150 cursor-pointer ${
                   isActive
                     ? 'bg-[#059669]/12 text-[#047857]'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-900/5'
                 }`}
               >
                 <Icon
-                  className={`w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-150 ${
+                  className={`w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-150 shrink-0 ${
                     isActive ? 'text-[#059669] scale-105' : ''
                   }`}
                 />
                 <span
-                  className={`text-[10px] sm:text-[11px] mt-0.5 leading-none tracking-tight ${
+                  className={`max-w-full truncate text-[9.5px] sm:text-[11px] mt-0.5 leading-none tracking-tight ${
                     isActive ? 'font-bold text-[#047857]' : 'font-medium'
                   }`}
                 >

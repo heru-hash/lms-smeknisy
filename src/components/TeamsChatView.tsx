@@ -13,7 +13,12 @@ import {
   Users,
   X,
   Download,
+  HardDrive,
+  ExternalLink,
 } from 'lucide-react';
+import { GoogleDrivePickerModal } from './GoogleDrivePickerModal';
+import type { DriveFileItem } from '../services/googleWorkspace';
+import { isValidHttpsUrl } from '../firebase';
 
 interface ChatReaction {
   emoji: string;
@@ -29,6 +34,7 @@ interface ChatMessage {
   time: string;
   text: string;
   attachment?: string | null;
+  attachmentUrl?: string;
   reactions?: ChatReaction[];
 }
 
@@ -171,7 +177,9 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [draft, setDraft] = useState('');
   const [draftAttachment, setDraftAttachment] = useState<string | null>(null);
+  const [draftAttachmentUrl, setDraftAttachmentUrl] = useState<string | undefined>(undefined);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [isDrivePickerOpen, setIsDrivePickerOpen] = useState(false);
 
   const activeThread = threads.find((t) => t.id === selectedId) || threads[0];
 
@@ -202,6 +210,7 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
       time: timeLabel,
       text: draft.trim() || 'Mengirim lampiran berkas.',
       attachment: draftAttachment,
+      attachmentUrl: draftAttachmentUrl,
       reactions: [],
     };
 
@@ -214,6 +223,7 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
     );
     setDraft('');
     setDraftAttachment(null);
+    setDraftAttachmentUrl(undefined);
     setShowEmojiPicker(false);
   };
 
@@ -260,7 +270,7 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
   };
 
   return (
-    <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[560px]">
+    <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[460px] lg:min-h-[560px]">
       {/* Left Pane: Teams Chat List */}
       <aside
         className={`lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col ${
@@ -416,7 +426,7 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
         </div>
 
         {/* Messages Feed */}
-        <div className="flex-1 p-4 sm:p-6 space-y-4 overflow-y-auto max-h-[420px]">
+        <div className="flex-1 p-4 sm:p-6 space-y-4 overflow-y-auto max-h-[54dvh] sm:max-h-[420px]">
           {activeThread.messages.map((msg) => (
             <div
               key={msg.id}
@@ -446,18 +456,35 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
                 >
                   <p>{msg.text}</p>
                   {msg.attachment && (
-                    <button
-                      type="button"
-                      onClick={() => showToast(`Mengunduh ${msg.attachment}...`, 'info')}
-                      className={`mt-2 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        msg.isMe
-                          ? 'bg-white/15 text-white hover:bg-white/25'
-                          : 'bg-slate-50 border border-slate-200 text-[#047857] hover:bg-emerald-50'
-                      }`}
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{msg.attachment}</span>
-                    </button>
+                    msg.attachmentUrl && isValidHttpsUrl(msg.attachmentUrl) ? (
+                      <a
+                        href={msg.attachmentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`mt-2 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold ${
+                          msg.isMe
+                            ? 'bg-white/15 text-white hover:bg-white/25'
+                            : 'bg-slate-50 border border-slate-200 text-[#047857] hover:bg-emerald-50'
+                        }`}
+                      >
+                        <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate max-w-[180px] sm:max-w-[240px]">{msg.attachment}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => showToast(`Mengunduh ${msg.attachment}...`, 'info')}
+                        className={`mt-2 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          msg.isMe
+                            ? 'bg-white/15 text-white hover:bg-white/25'
+                            : 'bg-slate-50 border border-slate-200 text-[#047857] hover:bg-emerald-50'
+                        }`}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{msg.attachment}</span>
+                      </button>
+                    )
                   )}
                 </div>
 
@@ -505,10 +532,16 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
         >
           {draftAttachment && (
             <div className="flex items-center justify-between px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-[#047857]">
-              <span className="truncate font-medium">Lampiran: {draftAttachment}</span>
+              <span className="truncate font-medium">
+                {draftAttachmentUrl ? 'Google Drive: ' : 'Lampiran: '}
+                {draftAttachment}
+              </span>
               <button
                 type="button"
-                onClick={() => setDraftAttachment(null)}
+                onClick={() => {
+                  setDraftAttachment(null);
+                  setDraftAttachmentUrl(undefined);
+                }}
                 className="text-slate-500 hover:text-rose-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -516,14 +549,17 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-2 relative">
+          <div className="flex items-center gap-1.5 sm:gap-2 relative">
             <input
               ref={fileInputRef}
               type="file"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) setDraftAttachment(file.name);
+                if (file) {
+                  setDraftAttachment(file.name);
+                  setDraftAttachmentUrl(undefined);
+                }
               }}
             />
 
@@ -532,9 +568,19 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
               onClick={() => fileInputRef.current?.click()}
               aria-label="Lampirkan berkas"
               title="Lampirkan Berkas"
-              className="p-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-[#047857] cursor-pointer shrink-0"
+              className="p-2 sm:p-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-[#047857] cursor-pointer shrink-0"
             >
               <Paperclip className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsDrivePickerOpen(true)}
+              aria-label="Lampirkan dari Google Drive"
+              title="Lampirkan dari Google Drive"
+              className="p-2 sm:p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-[#047857] hover:bg-emerald-100 cursor-pointer shrink-0"
+            >
+              <HardDrive className="w-4 h-4" />
             </button>
 
             <div className="relative">
@@ -543,7 +589,7 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
                 onClick={() => setShowEmojiPicker((prev) => !prev)}
                 aria-label="Sisipkan emote"
                 title="Sisipkan Emote"
-                className={`p-2.5 rounded-xl border cursor-pointer shrink-0 transition-colors ${
+                className={`p-2 sm:p-2.5 rounded-xl border cursor-pointer shrink-0 transition-colors ${
                   showEmojiPicker
                     ? 'bg-emerald-50 border-emerald-300 text-[#047857]'
                     : 'border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-[#047857]'
@@ -553,7 +599,7 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
               </button>
 
               {showEmojiPicker && (
-                <div className="absolute left-0 bottom-full mb-2 z-20 w-56 p-2 bg-white rounded-2xl border border-slate-200 shadow-lg grid grid-cols-6 gap-1">
+                <div className="absolute left-0 bottom-full mb-2 z-20 w-56 max-w-[calc(100vw-2rem)] p-2 bg-white rounded-2xl border border-slate-200 shadow-lg grid grid-cols-6 gap-1">
                   {CHAT_EMOJIS.map((emoji) => (
                     <button
                       key={emoji}
@@ -576,13 +622,13 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder={`Kirim pesan ke ${activeThread.name}...`}
-              className="flex-1 px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669] focus:bg-white"
+              className="min-w-0 flex-1 px-3 sm:px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669] focus:bg-white"
             />
 
             <button
               type="submit"
               disabled={!draft.trim() && !draftAttachment}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
             >
               <Send className="w-4 h-4" />
               <span className="hidden sm:inline">Kirim</span>
@@ -590,6 +636,19 @@ export const TeamsChatView: React.FC<TeamsChatViewProps> = ({
           </div>
         </form>
       </section>
+
+      <GoogleDrivePickerModal
+        isOpen={isDrivePickerOpen}
+        onClose={() => setIsDrivePickerOpen(false)}
+        title="Pilih atau Unggah Lampiran Chat ke Google Drive"
+        initialFilter="all"
+        onSelectFile={(file: DriveFileItem) => {
+          setDraftAttachment(file.name);
+          setDraftAttachmentUrl(file.webViewLink || file.previewUrl);
+          showToast(`Berkas "${file.name}" dipilih dari Google Drive.`);
+          setIsDrivePickerOpen(false);
+        }}
+      />
     </div>
   );
 };

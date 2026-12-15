@@ -177,7 +177,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       {/* Compact Recovery Tray Trigger (visible only when session has recoverable deletions) */}
       {deletedItems.length > 0 && toasts.length === 0 && (
-        <div className="fixed bottom-20 sm:bottom-5 right-4 z-[90]">
+        <div className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] sm:bottom-5 right-3 sm:right-4 z-[90]">
           <button
             type="button"
             onClick={() => setRecoveryModalOpen(true)}
@@ -193,7 +193,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       <div
         aria-live="polite"
         aria-atomic="true"
-        className="fixed bottom-20 sm:bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] sm:w-auto pointer-events-none"
+        className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] sm:bottom-4 right-3 sm:right-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100%-1.5rem)] sm:w-auto pointer-events-none"
       >
         {toasts.map((toast) => (
           <div
