@@ -58,6 +58,14 @@ import {
   AssignmentData,
   QuizData,
 } from './CreateAssignmentQuizModal';
+import {
+  coverAphpi,
+  coverTitl,
+  coverTkj,
+  coverTkr,
+  diagramTopologiJaringan,
+  resolveSchoolImageUrl,
+} from '../assets/schoolAssets';
 import { CreateClassModal, ClassItem, EditableClassData } from './CreateClassModal';
 import { PrincipalMonitoringView } from './PrincipalMonitoringView';
 import { TeamsChatView } from './TeamsChatView';
@@ -253,10 +261,10 @@ interface TaskItem {
 
 function getCourseCover(major: string): string {
   const m = major.toUpperCase();
-  if (m.includes('TKR')) return '/src/assets/images/cover_tkr_automotive_1797216710823.jpg';
-  if (m.includes('TITL')) return '/src/assets/images/cover_titl_electrical_1797216712369.jpg';
-  if (m.includes('APHP')) return '/src/assets/images/cover_aphpi_aquaculture_1797216712542.jpg';
-  return '/src/assets/images/cover_tkj_network_1797216709457.jpg';
+  if (m.includes('TKR')) return coverTkr;
+  if (m.includes('TITL')) return coverTitl;
+  if (m.includes('APHP')) return coverAphpi;
+  return coverTkj;
 }
 
 const CourseCoverImage: React.FC<{ major: string; title: string; className?: string }> = ({
@@ -283,12 +291,28 @@ const CourseCoverImage: React.FC<{ major: string; title: string; className?: str
   );
 };
 
+const TASKS_STORAGE_KEY = 'smkn1sidayu_tasks_v1';
+
+const normalizeTaskQuestions = (questions?: AKMQuestion[]): AKMQuestion[] | undefined => {
+  if (!Array.isArray(questions)) return undefined;
+  return questions.map((q) => ({
+    ...q,
+    questionImage: resolveSchoolImageUrl(q.questionImage) ?? q.questionImage,
+    options: Array.isArray(q.options)
+      ? q.options.map((opt) => ({
+          ...opt,
+          image: resolveSchoolImageUrl(opt.image) ?? opt.image,
+        }))
+      : q.options,
+  }));
+};
+
 const akmSampleQuestions: AKMQuestion[] = [
   {
     id: 1,
     type: 'pilihan_ganda',
     text: 'Perhatikan diagram topologi jaringan komputer di atas. Komponen berlabel [A] yang bertugas menghubungkan dua subnet jaringan yang berbeda dan meneruskan paket data IP adalah...',
-    questionImage: '/src/assets/images/diagram_topologi_jaringan_1797215799299.jpg',
+    questionImage: diagramTopologiJaringan,
     points: 20,
     explanation:
       'Router bekerja pada OSI Layer 3 (Network Layer) untuk merutekan paket data antar subnet jaringan yang berbeda.',
@@ -722,7 +746,7 @@ export const MainViews: React.FC<MainViewsProps> = ({
     }
   }, [materials]);
 
-  const [tasks, setTasks] = useState<TaskItem[]>([
+  const INITIAL_TASKS: TaskItem[] = [
     {
       id: 1,
       title: 'Asesmen Kompetensi Kejuruan (AKM) CBT - Standar ANBK',
@@ -754,7 +778,42 @@ export const MainViews: React.FC<MainViewsProps> = ({
       type: 'quiz',
       questions: akmSampleQuestions,
     },
-  ]);
+  ];
+
+  const [tasks, setTasks] = useState<TaskItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(TASKS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((t: TaskItem) => ({
+            ...t,
+            questions: normalizeTaskQuestions(t.questions),
+          }));
+        }
+      }
+    } catch {
+      // Abaikan jika localStorage tidak tersedia
+    }
+    return INITIAL_TASKS;
+  });
+
+  useEffect(() => {
+    try {
+      const persistable = tasks.map((t) => ({
+        ...t,
+        attachmentUrl:
+          t.attachmentUrl && t.attachmentUrl.startsWith('blob:') ? undefined : t.attachmentUrl,
+        submissionFileUrl:
+          t.submissionFileUrl && t.submissionFileUrl.startsWith('blob:')
+            ? undefined
+            : t.submissionFileUrl,
+      }));
+      localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(persistable));
+    } catch {
+      // Abaikan jika kuota localStorage penuh
+    }
+  }, [tasks]);
 
   const [gradeRows, setGradeRows] = useState([
     { nisn: '0074128931', name: 'Ahmad Fauzi', course: 'Pemrograman Web & Mobile', tugas: 90, kuis: 92, praktik: 88, avg: 90.0 },
@@ -805,22 +864,29 @@ export const MainViews: React.FC<MainViewsProps> = ({
           setCourseList([...mappedCourses, ...INITIAL_COURSES.filter((c) => !cloudIds.has(c.id))]);
         }
         if (cloudTasks.length > 0) {
-          const mappedTasks: TaskItem[] = cloudTasks.map((t) => ({
-            id: t.id,
-            title: t.title,
-            course: t.courseName,
-            due: t.dueLabel,
-            points: t.pointsLabel,
-            status: t.status,
-            type: t.taskType,
-            instructions: t.instructions,
-            attachmentName: t.attachmentName,
-            attachmentUrl: t.driveUrl,
-            questions: t.taskType === 'quiz' ? akmSampleQuestions : undefined,
-          }));
           setTasks((prev) => {
-            const cloudIds = new Set(mappedTasks.map((t) => t.id));
-            return [...mappedTasks, ...prev.filter((p) => !cloudIds.has(p.id))];
+            const existingById = new Map(prev.map((p) => [String(p.id), p]));
+            const mappedTasks: TaskItem[] = cloudTasks.map((t) => {
+              const existing = existingById.get(String(t.id));
+              return {
+                id: t.id,
+                title: t.title,
+                course: t.courseName,
+                due: t.dueLabel,
+                points: t.pointsLabel,
+                status: t.status,
+                type: t.taskType,
+                instructions: t.instructions,
+                attachmentName: t.attachmentName,
+                attachmentUrl: t.driveUrl,
+                questions:
+                  t.taskType === 'quiz'
+                    ? existing?.questions || akmSampleQuestions
+                    : undefined,
+              };
+            });
+            const cloudIds = new Set(mappedTasks.map((t) => String(t.id)));
+            return [...mappedTasks, ...prev.filter((p) => !cloudIds.has(String(p.id)))];
           });
         }
         if (cloudGrades.length > 0) {
@@ -999,22 +1065,29 @@ export const MainViews: React.FC<MainViewsProps> = ({
         }
 
         if (cloudTasks.length > 0) {
-          const mappedTasks: TaskItem[] = cloudTasks.map((t) => ({
-            id: t.id,
-            title: t.title,
-            course: t.courseName,
-            due: t.dueLabel,
-            points: t.pointsLabel,
-            status: t.status,
-            type: t.taskType,
-            instructions: t.instructions,
-            attachmentName: t.attachmentName,
-            attachmentUrl: t.driveUrl,
-            questions: t.taskType === 'quiz' ? akmSampleQuestions : undefined,
-          }));
           setTasks((prev) => {
-            const cloudIds = new Set(mappedTasks.map((t) => t.id));
-            return [...mappedTasks, ...prev.filter((p) => !cloudIds.has(p.id))];
+            const existingById = new Map(prev.map((p) => [String(p.id), p]));
+            const mappedTasks: TaskItem[] = cloudTasks.map((t) => {
+              const existing = existingById.get(String(t.id));
+              return {
+                id: t.id,
+                title: t.title,
+                course: t.courseName,
+                due: t.dueLabel,
+                points: t.pointsLabel,
+                status: t.status,
+                type: t.taskType,
+                instructions: t.instructions,
+                attachmentName: t.attachmentName,
+                attachmentUrl: t.driveUrl,
+                questions:
+                  t.taskType === 'quiz'
+                    ? existing?.questions || akmSampleQuestions
+                    : undefined,
+              };
+            });
+            const cloudIds = new Set(mappedTasks.map((t) => String(t.id)));
+            return [...mappedTasks, ...prev.filter((p) => !cloudIds.has(String(p.id)))];
           });
         }
 

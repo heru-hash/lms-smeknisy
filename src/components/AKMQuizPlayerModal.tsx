@@ -19,8 +19,13 @@ import {
   Send,
   XCircle,
   LayoutGrid,
+  ImageOff,
 } from 'lucide-react';
 import { AKMQuestion } from './CreateAssignmentQuizModal';
+import {
+  getImageFallbackCandidates,
+  resolveSchoolImageUrl,
+} from '../assets/schoolAssets';
 import {
   CloudUserProfile,
   gradeAkmViaApi,
@@ -61,6 +66,59 @@ interface QuestionEvaluation {
   userSummary: string;
   correctSummary: string;
 }
+
+const QuestionStimulusImage: React.FC<{
+  src: string;
+  alt?: string;
+  onZoom: (resolvedUrl: string) => void;
+  compact?: boolean;
+}> = ({ src, alt = 'Ilustrasi stimulus soal', onZoom, compact = false }) => {
+  const candidates = React.useMemo(() => getImageFallbackCandidates(src), [src]);
+  const [fallbackIdx, setFallbackIdx] = useState(0);
+
+  useEffect(() => {
+    setFallbackIdx(0);
+  }, [src]);
+
+  const activeUrl = candidates[fallbackIdx];
+
+  if (!activeUrl) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 flex items-center gap-2">
+        <ImageOff className="w-4 h-4 text-amber-600 shrink-0" />
+        <span>
+          Gambar soal tidak dapat dimuat. Pastikan tautan gambar valid atau berkas Google Drive sudah dibagikan ke siapa saja yang memiliki tautan.
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col items-center gap-2">
+      <div className="relative group w-full flex justify-center">
+        <img
+          src={activeUrl}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          loading="eager"
+          onError={() => setFallbackIdx((i) => i + 1)}
+          onClick={() => onZoom(activeUrl)}
+          className={`block w-auto max-w-full rounded-lg object-contain bg-white cursor-zoom-in ${
+            compact ? 'max-h-44' : 'max-h-72'
+          }`}
+        />
+        <button
+          type="button"
+          onClick={() => onZoom(activeUrl)}
+          className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-900 text-white text-[11px] font-semibold cursor-pointer"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+          <span>Perbesar Gambar</span>
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
   isOpen,
@@ -881,6 +939,15 @@ export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
                           </span>
                         </div>
 
+                        {q.questionImage && (
+                          <QuestionStimulusImage
+                            src={q.questionImage}
+                            alt={`Ilustrasi soal ${idx + 1}`}
+                            onZoom={(resolvedUrl) => setZoomedImageUrl(resolvedUrl)}
+                            compact
+                          />
+                        )}
+
                         <p className="text-sm font-medium text-slate-900 leading-relaxed">
                           {q.text}
                         </p>
@@ -1031,27 +1098,13 @@ export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
                     </div>
                   </div>
 
-                  {/* Stimulus Diagram with Click-to-Zoom */}
+                  {/* Stimulus Diagram with Click-to-Zoom & Auto-Fallback */}
                   {currentQ.questionImage && (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col items-center gap-2">
-                      <div className="relative group w-full flex justify-center">
-                        <img
-                          src={currentQ.questionImage}
-                          alt="Ilustrasi stimulus soal"
-                          referrerPolicy="no-referrer"
-                          onClick={() => setZoomedImageUrl(currentQ.questionImage!)}
-                          className="max-h-64 rounded-lg object-contain cursor-zoom-in"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setZoomedImageUrl(currentQ.questionImage!)}
-                          className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-900 text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          <Maximize2 className="w-3.5 h-3.5" />
-                          <span>Perbesar Gambar</span>
-                        </button>
-                      </div>
-                    </div>
+                    <QuestionStimulusImage
+                      src={currentQ.questionImage}
+                      alt="Ilustrasi stimulus soal"
+                      onZoom={(resolvedUrl) => setZoomedImageUrl(resolvedUrl)}
+                    />
                   )}
 
                   {/* Question Stem */}
@@ -1064,6 +1117,7 @@ export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
                     <div className="space-y-2.5" role="radiogroup" aria-label="Pilihan jawaban">
                       {(currentQ.options || []).map((opt) => {
                         const selected = answers[currentQ.id] === opt.id;
+                        const optImgUrl = getImageFallbackCandidates(opt.image)[0];
                         return (
                           <button
                             key={opt.id}
@@ -1088,9 +1142,27 @@ export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
                             >
                               {opt.id}
                             </span>
-                            <span className="text-sm sm:text-[15px] font-medium flex-1">
-                              {opt.text}
-                            </span>
+                            <div className="flex-1 min-w-0 space-y-2">
+                              {opt.text && (
+                                <span className="block text-sm sm:text-[15px] font-medium">
+                                  {opt.text}
+                                </span>
+                              )}
+                              {optImgUrl && (
+                                <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-1.5">
+                                  <img
+                                    src={optImgUrl}
+                                    alt={`Ilustrasi pilihan ${opt.id}`}
+                                    referrerPolicy="no-referrer"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setZoomedImageUrl(optImgUrl);
+                                    }}
+                                    className="max-h-32 w-auto rounded object-contain cursor-zoom-in"
+                                  />
+                                </div>
+                              )}
+                            </div>
                             {selected && (
                               <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
                             )}
@@ -1113,6 +1185,7 @@ export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
                         {(currentQ.options || []).map((opt) => {
                           const cur: string[] = answers[currentQ.id] || [];
                           const checked = cur.includes(opt.id);
+                          const optImgUrl = getImageFallbackCandidates(opt.image)[0];
                           return (
                             <button
                               key={opt.id}
@@ -1140,9 +1213,27 @@ export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </span>
-                              <span className="text-sm sm:text-[15px] font-medium flex-1">
-                                {opt.text}
-                              </span>
+                              <div className="flex-1 min-w-0 space-y-2">
+                                {opt.text && (
+                                  <span className="block text-sm sm:text-[15px] font-medium">
+                                    {opt.text}
+                                  </span>
+                                )}
+                                {optImgUrl && (
+                                  <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-1.5">
+                                    <img
+                                      src={optImgUrl}
+                                      alt={`Ilustrasi pilihan ${opt.id}`}
+                                      referrerPolicy="no-referrer"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setZoomedImageUrl(optImgUrl);
+                                      }}
+                                      className="max-h-32 w-auto rounded object-contain cursor-zoom-in"
+                                    />
+                                  </div>
+                                )}
+                              </div>
                             </button>
                           );
                         })}
@@ -1736,10 +1827,10 @@ export const AKMQuizPlayerModal: React.FC<AKMQuizPlayerProps> = ({
                 <X className="w-4 h-4" />
               </button>
               <img
-                src={zoomedImageUrl}
+                src={resolveSchoolImageUrl(zoomedImageUrl) || zoomedImageUrl}
                 alt="Perbesaran ilustrasi soal"
                 referrerPolicy="no-referrer"
-                className="w-full max-h-[80vh] object-contain rounded-xl"
+                className="w-full max-h-[80vh] object-contain rounded-xl bg-white"
               />
             </div>
           </div>

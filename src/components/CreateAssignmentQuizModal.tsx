@@ -20,10 +20,17 @@ import {
   Sliders,
   Check,
   HardDrive,
+  Link2,
+  AlertTriangle,
 } from 'lucide-react';
 import { useToast } from './ToastContext';
 import { GoogleDrivePickerModal } from './GoogleDrivePickerModal';
 import type { DriveFileItem } from '../services/googleWorkspace';
+import {
+  compressImageFileToDataUrl,
+  diagramTopologiJaringan,
+  getImageFallbackCandidates,
+} from '../assets/schoolAssets';
 
 export type AKMQuestionType =
   | 'pilihan_ganda'
@@ -142,7 +149,7 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
       id: 1,
       type: 'pilihan_ganda',
       text: 'Perhatikan diagram topologi jaringan komputer di atas. Komponen berlabel [A] yang bertugas menghubungkan dua subnet jaringan yang berbeda adalah...',
-      questionImage: '/src/assets/images/diagram_topologi_jaringan_1797215799299.jpg',
+      questionImage: diagramTopologiJaringan,
       points: 20,
       explanation: 'Router bekerja pada OSI Layer 3 (Network Layer) untuk merutekan paket data antar subnet berbeda.',
       options: [
@@ -216,6 +223,22 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadTarget, setUploadTarget] = useState<{ qId: number; optId?: string } | null>(null);
   const [isDrivePickerOpen, setIsDrivePickerOpen] = useState(false);
+  const [drivePickerContext, setDrivePickerContext] = useState<'assignment' | { qId: number; optId?: string }>('assignment');
+  const [showImageUrlInput, setShowImageUrlInput] = useState(false);
+  const [imageUrlDraft, setImageUrlDraft] = useState('');
+  const [previewFallbackIdx, setPreviewFallbackIdx] = useState(0);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setActiveTab(defaultMode);
+    }
+  }, [isOpen, defaultMode]);
+
+  React.useEffect(() => {
+    setPreviewFallbackIdx(0);
+    setShowImageUrlInput(false);
+    setImageUrlDraft('');
+  }, [activeQuestionIndex, isOpen]);
 
   if (!isOpen) return null;
 
@@ -348,19 +371,54 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
     setQuestions((prev) => prev.map((q) => (q.id === qId ? { ...q, ...patch } : q)));
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !uploadTarget) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const dataUrl = ev.target?.result as string;
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
       if (!uploadTarget.optId) {
         updateQuestion(uploadTarget.qId, { questionImage: dataUrl });
+        setPreviewFallbackIdx(0);
+        showToast('Gambar soal berhasil disisipkan.');
+      } else {
+        setQuestions((prev) =>
+          prev.map((q) =>
+            q.id === uploadTarget.qId
+              ? {
+                  ...q,
+                  options: q.options?.map((o) =>
+                    o.id === uploadTarget.optId ? { ...o, image: dataUrl } : o
+                  ),
+                }
+              : q
+          )
+        );
+        showToast(`Gambar pilihan ${uploadTarget.optId} berhasil disisipkan.`);
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memuat berkas gambar.', 'warning');
+    } finally {
       setUploadTarget(null);
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    }
+  };
+
+  const handleApplyQuestionImageUrl = () => {
+    const trimmed = imageUrlDraft.trim();
+    if (!trimmed) {
+      showToast('Tempel tautan gambar atau link Google Drive terlebih dahulu.', 'warning');
+      return;
+    }
+    const candidates = getImageFallbackCandidates(trimmed);
+    if (candidates.length === 0) {
+      showToast('Tautan gambar tidak valid. Gunakan link https:// atau Google Drive.', 'warning');
+      return;
+    }
+    updateQuestion(currentQ.id, { questionImage: trimmed });
+    setPreviewFallbackIdx(0);
+    setShowImageUrlInput(false);
+    setImageUrlDraft('');
+    showToast('Tautan gambar soal berhasil ditambahkan.');
   };
 
   const handleSave = (status: 'Draf' | 'Terbit') => {
@@ -593,7 +651,10 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
                   </label>
                   <button
                     type="button"
-                    onClick={() => setIsDrivePickerOpen(true)}
+                    onClick={() => {
+                      setDrivePickerContext('assignment');
+                      setIsDrivePickerOpen(true);
+                    }}
                     className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-xs font-semibold text-[#047857] cursor-pointer transition-colors"
                   >
                     <HardDrive className="w-4 h-4 shrink-0" />
@@ -821,37 +882,108 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
 
                   {/* Question Text & Optional Stimulus Image */}
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-sm font-semibold text-slate-800">Teks Pertanyaan</label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setUploadTarget({ qId: currentQ.id });
-                          fileInputRef.current?.click();
-                        }}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#047857] hover:underline cursor-pointer"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>{currentQ.questionImage ? 'Ganti Gambar' : 'Sisipkan Gambar'}</span>
-                      </button>
-                    </div>
-
-                    {currentQ.questionImage && (
-                      <div className="relative inline-block rounded-xl overflow-hidden border border-slate-200 bg-slate-50 p-2">
-                        <img
-                          src={currentQ.questionImage}
-                          alt="Stimulus soal"
-                          className="max-h-48 rounded-lg object-contain"
-                        />
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => updateQuestion(currentQ.id, { questionImage: undefined })}
-                          className="absolute top-3 right-3 p-1 bg-white rounded-full shadow border border-slate-200 text-rose-600 cursor-pointer"
+                          onClick={() => {
+                            setUploadTarget({ qId: currentQ.id });
+                            fileInputRef.current?.click();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-xs font-semibold text-[#047857] cursor-pointer"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{currentQ.questionImage ? 'Ganti Gambar' : 'Unggah Gambar'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDrivePickerContext({ qId: currentQ.id });
+                            setIsDrivePickerOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                        >
+                          <HardDrive className="w-3.5 h-3.5 text-[#059669]" />
+                          <span>Dari Drive</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowImageUrlInput((prev) => !prev)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5 text-[#059669]" />
+                          <span>Tempel URL</span>
                         </button>
                       </div>
+                    </div>
+
+                    {showImageUrlInput && (
+                      <div className="flex flex-col sm:flex-row gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                        <input
+                          type="url"
+                          value={imageUrlDraft}
+                          onChange={(e) => setImageUrlDraft(e.target.value)}
+                          placeholder="Tempel tautan gambar https://... atau link Google Drive"
+                          className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                        />
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleApplyQuestionImageUrl}
+                            className="px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Pakai Gambar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowImageUrlInput(false);
+                              setImageUrlDraft('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-600 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
                     )}
+
+                    {currentQ.questionImage && (() => {
+                      const candidates = getImageFallbackCandidates(currentQ.questionImage);
+                      const activeUrl = candidates[previewFallbackIdx];
+                      return (
+                        <div className="relative inline-block rounded-xl overflow-hidden border border-slate-200 bg-slate-50 p-2 max-w-full">
+                          {activeUrl ? (
+                            <img
+                              src={activeUrl}
+                              alt="Stimulus soal"
+                              referrerPolicy="no-referrer"
+                              onError={() => setPreviewFallbackIdx((i) => i + 1)}
+                              className="block max-h-56 w-auto max-w-full rounded-lg object-contain bg-white"
+                            />
+                          ) : (
+                            <div className="px-4 py-3 text-xs text-amber-800 bg-amber-50 rounded-lg flex items-center gap-2 pr-8">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                              <span>
+                                Gambar tidak dapat dimuat dari tautan ini. Silakan unggah ulang dari perangkat atau pastikan izin file Google Drive bersifat publik.
+                              </span>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateQuestion(currentQ.id, { questionImage: undefined });
+                              setPreviewFallbackIdx(0);
+                            }}
+                            aria-label="Hapus gambar soal"
+                            className="absolute top-3 right-3 p-1 bg-white rounded-full shadow border border-slate-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })()}
 
                     <textarea
                       rows={3}
@@ -870,31 +1002,69 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
                       </p>
                       {(currentQ.options || []).map((opt) => {
                         const isCorrect = currentQ.correctOptionId === opt.id;
+                        const optImgUrl = getImageFallbackCandidates(opt.image)[0];
                         return (
-                          <div key={opt.id} className="flex items-center gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => updateQuestion(currentQ.id, { correctOptionId: opt.id })}
-                              className={`w-9 h-9 rounded-full text-xs font-bold flex items-center justify-center shrink-0 border transition-colors cursor-pointer ${
-                                isCorrect
-                                  ? 'bg-[#059669] text-white border-[#059669]'
-                                  : 'bg-slate-50 text-slate-700 border-slate-300 hover:border-emerald-400'
-                              }`}
-                            >
-                              {opt.id}
-                            </button>
-                            <input
-                              type="text"
-                              value={opt.text}
-                              onChange={(e) =>
-                                updateQuestion(currentQ.id, {
-                                  options: currentQ.options?.map((o) =>
-                                    o.id === opt.id ? { ...o, text: e.target.value } : o
-                                  ),
-                                })
-                              }
-                              className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                            />
+                          <div key={opt.id} className="space-y-1.5">
+                            <div className="flex items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => updateQuestion(currentQ.id, { correctOptionId: opt.id })}
+                                className={`w-9 h-9 rounded-full text-xs font-bold flex items-center justify-center shrink-0 border transition-colors cursor-pointer ${
+                                  isCorrect
+                                    ? 'bg-[#059669] text-white border-[#059669]'
+                                    : 'bg-slate-50 text-slate-700 border-slate-300 hover:border-emerald-400'
+                                }`}
+                              >
+                                {opt.id}
+                              </button>
+                              <input
+                                type="text"
+                                value={opt.text}
+                                onChange={(e) =>
+                                  updateQuestion(currentQ.id, {
+                                    options: currentQ.options?.map((o) =>
+                                      o.id === opt.id ? { ...o, text: e.target.value } : o
+                                    ),
+                                  })
+                                }
+                                className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUploadTarget({ qId: currentQ.id, optId: opt.id });
+                                  fileInputRef.current?.click();
+                                }}
+                                title={opt.image ? `Ganti gambar pilihan ${opt.id}` : `Sisipkan gambar pilihan ${opt.id}`}
+                                className="p-2 rounded-xl border border-slate-200 hover:bg-emerald-50 text-slate-500 hover:text-[#047857] cursor-pointer shrink-0"
+                              >
+                                <ImageIcon className="w-4 h-4" />
+                              </button>
+                            </div>
+                            {optImgUrl && (
+                              <div className="ml-11 relative inline-block rounded-lg border border-slate-200 bg-slate-50 p-1.5">
+                                <img
+                                  src={optImgUrl}
+                                  alt={`Gambar pilihan ${opt.id}`}
+                                  referrerPolicy="no-referrer"
+                                  className="max-h-28 w-auto rounded object-contain bg-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateQuestion(currentQ.id, {
+                                      options: currentQ.options?.map((o) =>
+                                        o.id === opt.id ? { ...o, image: undefined } : o
+                                      ),
+                                    })
+                                  }
+                                  aria-label={`Hapus gambar pilihan ${opt.id}`}
+                                  className="absolute top-1 right-1 p-0.5 bg-white rounded-full shadow border border-slate-200 text-rose-600 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -908,37 +1078,75 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
                       </p>
                       {(currentQ.options || []).map((opt) => {
                         const checked = (currentQ.correctOptionIds || []).includes(opt.id);
+                        const optImgUrl = getImageFallbackCandidates(opt.image)[0];
                         return (
-                          <div key={opt.id} className="flex items-center gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const cur = currentQ.correctOptionIds || [];
-                                const next = checked
-                                  ? cur.filter((id) => id !== opt.id)
-                                  : [...cur, opt.id];
-                                updateQuestion(currentQ.id, { correctOptionIds: next });
-                              }}
-                              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border cursor-pointer ${
-                                checked
-                                  ? 'bg-[#059669] text-white border-[#059669]'
-                                  : 'bg-slate-50 text-slate-400 border-slate-300'
-                              }`}
-                            >
-                              <Check className="w-4 h-4" />
-                            </button>
-                            <input
-                              type="text"
-                              value={opt.text}
-                              onChange={(e) =>
-                                updateQuestion(currentQ.id, {
-                                  options: currentQ.options?.map((o) =>
-                                    o.id === opt.id ? { ...o, text: e.target.value } : o
-                                  ),
-                                })
-                              }
-                              className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                            />
+                          <div key={opt.id} className="space-y-1.5">
+                            <div className="flex items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const cur = currentQ.correctOptionIds || [];
+                                  const next = checked
+                                    ? cur.filter((id) => id !== opt.id)
+                                    : [...cur, opt.id];
+                                  updateQuestion(currentQ.id, { correctOptionIds: next });
+                                }}
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border cursor-pointer ${
+                                  checked
+                                    ? 'bg-[#059669] text-white border-[#059669]'
+                                    : 'bg-slate-50 text-slate-400 border-slate-300'
+                                }`}
+                              >
+                                <Check className="w-4 h-4" />
+                              </button>
+                              <input
+                                type="text"
+                                value={opt.text}
+                                onChange={(e) =>
+                                  updateQuestion(currentQ.id, {
+                                    options: currentQ.options?.map((o) =>
+                                      o.id === opt.id ? { ...o, text: e.target.value } : o
+                                    ),
+                                  })
+                                }
+                                className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUploadTarget({ qId: currentQ.id, optId: opt.id });
+                                  fileInputRef.current?.click();
+                                }}
+                                title={opt.image ? `Ganti gambar pilihan ${opt.id}` : `Sisipkan gambar pilihan ${opt.id}`}
+                                className="p-2 rounded-xl border border-slate-200 hover:bg-emerald-50 text-slate-500 hover:text-[#047857] cursor-pointer shrink-0"
+                              >
+                                <ImageIcon className="w-4 h-4" />
+                              </button>
+                            </div>
+                            {optImgUrl && (
+                              <div className="ml-11 relative inline-block rounded-lg border border-slate-200 bg-slate-50 p-1.5">
+                                <img
+                                  src={optImgUrl}
+                                  alt={`Gambar pilihan ${opt.id}`}
+                                  referrerPolicy="no-referrer"
+                                  className="max-h-28 w-auto rounded object-contain bg-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateQuestion(currentQ.id, {
+                                      options: currentQ.options?.map((o) =>
+                                        o.id === opt.id ? { ...o, image: undefined } : o
+                                      ),
+                                    })
+                                  }
+                                  aria-label={`Hapus gambar pilihan ${opt.id}`}
+                                  className="absolute top-1 right-1 p-0.5 bg-white rounded-full shadow border border-slate-200 text-rose-600 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -1155,14 +1363,41 @@ export const CreateAssignmentQuizModal: React.FC<CreateModalProps> = ({
       <GoogleDrivePickerModal
         isOpen={isDrivePickerOpen}
         onClose={() => setIsDrivePickerOpen(false)}
-        title="Pilih atau Unggah Berkas Tugas ke Google Drive"
-        initialFilter="all"
+        title={
+          drivePickerContext === 'assignment'
+            ? 'Pilih atau Unggah Berkas Tugas ke Google Drive'
+            : 'Pilih atau Unggah Gambar Soal dari Google Drive'
+        }
+        initialFilter={drivePickerContext === 'assignment' ? 'all' : 'media'}
         onSelectFile={(file: DriveFileItem) => {
-          setAsgAttachmentName(file.name);
-          setAsgAttachmentUrl(file.webViewLink || file.previewUrl);
-          setAsgAttachmentType(file.fileType || 'DRIVE');
-          setAsgAttachmentSize(file.sizeLabel || 'Google Drive');
-          showToast(`Berkas "${file.name}" ditautkan dari Google Drive.`);
+          if (drivePickerContext === 'assignment') {
+            setAsgAttachmentName(file.name);
+            setAsgAttachmentUrl(file.webViewLink || file.previewUrl);
+            setAsgAttachmentType(file.fileType || 'DRIVE');
+            setAsgAttachmentSize(file.sizeLabel || 'Google Drive');
+            showToast(`Berkas "${file.name}" ditautkan dari Google Drive.`);
+          } else {
+            const driveImageRef = file.previewUrl || file.webViewLink;
+            if (!drivePickerContext.optId) {
+              updateQuestion(drivePickerContext.qId, { questionImage: driveImageRef });
+              setPreviewFallbackIdx(0);
+              showToast(`Gambar "${file.name}" disisipkan ke soal.`);
+            } else {
+              setQuestions((prev) =>
+                prev.map((q) =>
+                  q.id === drivePickerContext.qId
+                    ? {
+                        ...q,
+                        options: q.options?.map((o) =>
+                          o.id === drivePickerContext.optId ? { ...o, image: driveImageRef } : o
+                        ),
+                      }
+                    : q
+                )
+              );
+              showToast(`Gambar "${file.name}" disisipkan ke pilihan ${drivePickerContext.optId}.`);
+            }
+          }
           setIsDrivePickerOpen(false);
         }}
       />
