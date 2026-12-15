@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   ShieldCheck,
   UserPlus,
@@ -104,6 +105,46 @@ function formatRoleLabel(role: CloudRole): string {
   return role === 'Siswa' ? 'Murid' : role;
 }
 
+function normalizeRoleInput(raw: unknown, fallback?: CloudRole): CloudRole | null {
+  const val = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (!val) return fallback ?? null;
+  if (val === 'murid' || val === 'siswa' || val === 'student' || val === 'peserta didik') {
+    return 'Siswa';
+  }
+  if (val === 'guru' || val === 'teacher' || val === 'pendidik' || val === 'guru mapel') {
+    return 'Guru';
+  }
+  if (val === 'wali kelas' || val === 'walikelas' || val === 'walas') {
+    return 'Wali Kelas';
+  }
+  if (val === 'kepala sekolah' || val === 'kepsek' || val === 'principal') {
+    return 'Kepala Sekolah';
+  }
+  if (val === 'admin' || val === 'admin it' || val === 'administrator') {
+    return 'Admin';
+  }
+  return fallback ?? null;
+}
+
+function normalizeMajorInput(raw: unknown): SchoolMajor {
+  const val = String(raw ?? '')
+    .trim()
+    .toUpperCase();
+  if (val === 'TKJ' || val.includes('KOMPUTER')) return 'TKJ';
+  if (val === 'TKR' || val.includes('KENDARAAN') || val.includes('OTOMOTIF')) return 'TKR';
+  if (val === 'TITL' || val.includes('LISTRIK')) return 'TITL';
+  if (val === 'APHPI' || val.includes('PERIKANAN') || val.includes('IKAN')) return 'APHPi';
+  if (val === 'UMUM' || val.includes('STAF') || val.includes('ALL')) return 'UMUM';
+  return 'TKJ';
+}
+
+interface ExcelPreviewRow extends ImportManagedUserInput {
+  hasExplicitRoleInFile: boolean;
+  autoPasswordGenerated: boolean;
+}
+
 export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   isOpen,
   onClose,
@@ -125,6 +166,8 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newRole, setNewRole] = useState<CloudRole>('Siswa');
+  const [useManualRoleInput, setUseManualRoleInput] = useState(false);
+  const [manualRoleText, setManualRoleText] = useState('Murid');
   const [newMajor, setNewMajor] = useState<SchoolMajor>('TKJ');
   const [newClassName, setNewClassName] = useState('X TKJ 1');
   const [newNisnOrNip, setNewNisnOrNip] = useState('');
@@ -151,6 +194,16 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   const [persistenceInfo, setPersistenceInfo] = useState<ManagedPersistenceInfo | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const importFileRef = React.useRef<HTMLInputElement | null>(null);
+
+  // Excel template & bulk import state
+  const [showExcelImportPanel, setShowExcelImportPanel] = useState(false);
+  const [excelDefaultRole, setExcelDefaultRole] = useState<CloudRole>('Siswa');
+  const [excelRoleInputText, setExcelRoleInputText] = useState('Murid');
+  const [excelRoleMode, setExcelRoleMode] = useState<'fallback' | 'override'>('fallback');
+  const [excelPreviewRows, setExcelPreviewRows] = useState<ExcelPreviewRow[]>([]);
+  const [excelFileName, setExcelFileName] = useState<string | null>(null);
+  const [excelSkippedInfo, setExcelSkippedInfo] = useState<number>(0);
+  const excelFileRef = React.useRef<HTMLInputElement | null>(null);
 
   const loadAllUsers = async () => {
     setIsLoading(true);
@@ -209,12 +262,20 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setNotice(null);
+    const resolvedRole = useManualRoleInput ? normalizeRoleInput(manualRoleText) : newRole;
+    if (!resolvedRole) {
+      setNotice({
+        type: 'error',
+        text: 'Role tidak dikenali. Pilih atau ketik salah satu: Murid, Guru, Wali Kelas, Kepala Sekolah, atau Admin.',
+      });
+      return;
+    }
     setIsSubmitting(true);
     try {
       const created = await createManagedUserAdmin({
         username: newUsername.trim(),
         displayName: newDisplayName.trim(),
-        role: newRole,
+        role: resolvedRole,
         major: newMajor,
         className: newClassName.trim() || 'X TKJ 1',
         nisnOrNip: newNisnOrNip.trim() || newUsername.trim(),
@@ -757,6 +818,303 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
     }
   };
 
+  const handleDownloadExcelTemplate = () => {
+    const templateHeaders = [
+      'Username_NISN_NIP',
+      'Nama_Lengkap',
+      'Role',
+      'Program_Keahlian',
+      'Kelas_Unit',
+      'NISN_NIP',
+      'Kata_Sandi',
+      'Wajib_Ganti_Sandi',
+    ];
+
+    const selectedRoleLabel = formatRoleLabel(excelDefaultRole);
+    const sampleRows = [
+      [
+        '0081234501',
+        'Contoh Murid 1',
+        selectedRoleLabel,
+        'TKJ',
+        excelDefaultRole === 'Siswa' ? 'X TKJ 1' : `Staf ${selectedRoleLabel}`,
+        '0081234501',
+        'Sidayu2026!',
+        'Ya',
+      ],
+      [
+        '0081234502',
+        'Contoh Murid 2',
+        'Murid',
+        'TKR',
+        'X TKR 1',
+        '0081234502',
+        'Sidayu2026@',
+        'Ya',
+      ],
+      [
+        'guru.contoh1',
+        'Contoh Guru Pengampu',
+        'Guru',
+        'TKJ',
+        'Guru Produktif TKJ',
+        '198705122015031002',
+        'GuruSmk2026!',
+        'Ya',
+      ],
+      [
+        'walas.tkj1',
+        'Contoh Wali Kelas',
+        'Wali Kelas',
+        'TKJ',
+        'Wali Kelas X TKJ 1',
+        '199004182019032005',
+        'WalasSmk2026!',
+        'Ya',
+      ],
+    ];
+
+    const guideRows = [
+      ['PANDUAN PENGISIAN TEMPLATE AKUN LMS SMKN 1 SIDAYU GRESIK'],
+      [''],
+      ['Kolom', 'Wajib', 'Keterangan & Pilihan Valid'],
+      ['Username_NISN_NIP', 'Ya', 'Minimal 3 karakter (huruf kecil, angka, titik, -, _, @). Contoh: NISN murid atau username guru.'],
+      ['Nama_Lengkap', 'Ya', 'Nama lengkap pengguna minimal 2 karakter.'],
+      ['Role', 'Opsional*', 'Isi salah satu: Murid, Guru, Wali Kelas, Kepala Sekolah, Admin. Jika kosong, mengikuti Input Role di aplikasi.'],
+      ['Program_Keahlian', 'Opsional', 'Isi salah satu: TKJ, TKR, TITL, APHPi, UMUM (default: TKJ).'],
+      ['Kelas_Unit', 'Opsional', 'Contoh: X TKJ 1, XI TKR 2, Staf Guru, Kepala Sekolah.'],
+      ['NISN_NIP', 'Opsional', 'Nomor induk murid/guru. Jika kosong, otomatis menyamakan Username.'],
+      ['Kata_Sandi', 'Opsional*', 'Min. 8 karakter kombinasi huruf & angka. Jika dikosongkan, sistem membuatkan sandi acak yang aman secara otomatis.'],
+      ['Wajib_Ganti_Sandi', 'Opsional', 'Isi "Ya" (wajib ganti sandi saat login pertama) atau "Tidak" (default: Ya).'],
+    ];
+
+    const wb = XLSX.utils.book_new();
+    const wsUsers = XLSX.utils.aoa_to_sheet([templateHeaders, ...sampleRows]);
+    wsUsers['!cols'] = [
+      { wch: 22 },
+      { wch: 26 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 22 },
+      { wch: 20 },
+      { wch: 18 },
+      { wch: 18 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsUsers, 'Template_Tambah_User');
+
+    const wsGuide = XLSX.utils.aoa_to_sheet(guideRows);
+    wsGuide['!cols'] = [{ wch: 22 }, { wch: 12 }, { wch: 80 }];
+    XLSX.utils.book_append_sheet(wb, wsGuide, 'Panduan_Pengisian');
+
+    const fileName = 'template-tambah-user-smkn1sidayu.xlsx';
+    XLSX.writeFile(wb, fileName);
+    setNotice({
+      type: 'success',
+      text: `Template Excel "${fileName}" berhasil diunduh. Isi data user lalu unggah kembali di panel ini.`,
+    });
+  };
+
+  const handleSelectExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      setNotice({
+        type: 'error',
+        text: 'Ukuran file Excel maksimal 5 MB.',
+      });
+      return;
+    }
+
+    setNotice(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const firstSheetName = wb.SheetNames[0];
+      if (!firstSheetName) {
+        throw new Error('File Excel tidak memiliki lembar kerja (sheet).');
+      }
+      const ws = wb.Sheets[firstSheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+      if (!rawRows || rawRows.length === 0) {
+        throw new Error('Tidak ada baris data pada file Excel yang dipilih.');
+      }
+
+      const pickCol = (row: Record<string, unknown>, candidates: string[]): unknown => {
+        for (const key of Object.keys(row)) {
+          const normalizedKey = key.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (candidates.includes(normalizedKey)) {
+            return row[key];
+          }
+        }
+        return '';
+      };
+
+      const parsedRows: ExcelPreviewRow[] = [];
+      let skippedInvalid = 0;
+
+      for (const row of rawRows.slice(0, 500)) {
+        const rawUsername = pickCol(row, [
+          'usernamenisnnip',
+          'username',
+          'akun',
+          'user',
+          'email',
+          'nisn',
+        ]);
+        const rawName = pickCol(row, ['namalengkap', 'nama', 'displayname', 'name']);
+        const rawRole = pickCol(row, ['role', 'peran', 'jabatan', 'hakakses']);
+        const rawMajor = pickCol(row, ['programkeahlian', 'jurusan', 'major', 'keahlian']);
+        const rawClass = pickCol(row, ['kelasunit', 'kelas', 'classname', 'unit', 'rombel']);
+        const rawNisn = pickCol(row, ['nisnnip', 'nisn', 'nip', 'nomorinduk']);
+        const rawPassword = pickCol(row, ['katasandi', 'password', 'sandi', 'pass']);
+        const rawMustChange = pickCol(row, [
+          'wajibgantisandi',
+          'mustchangepassword',
+          'gantisandi',
+        ]);
+
+        const username = String(rawUsername ?? '')
+          .trim()
+          .toLowerCase();
+        const displayName = String(rawName ?? '').trim();
+
+        if (!username && !displayName) {
+          continue;
+        }
+        if (!/^[a-z0-9._@-]{3,80}$/.test(username) || displayName.length < 2) {
+          skippedInvalid += 1;
+          continue;
+        }
+
+        const explicitRole = normalizeRoleInput(rawRole);
+        const finalRole =
+          excelRoleMode === 'override'
+            ? excelDefaultRole
+            : explicitRole || excelDefaultRole;
+
+        const major = normalizeMajorInput(rawMajor);
+        const classNameStr = String(rawClass ?? '').trim();
+        const defaultClass =
+          finalRole === 'Siswa'
+            ? `X ${major === 'UMUM' ? 'TKJ' : major} 1`
+            : finalRole === 'Admin'
+            ? 'Admin IT'
+            : `Staf ${finalRole}`;
+        const nisnOrNip = String(rawNisn ?? '').trim() || username;
+
+        const providedPass = String(rawPassword ?? '').trim();
+        let password = providedPass;
+        let autoPasswordGenerated = false;
+        if (!password) {
+          password = generateStrongPassword(10);
+          autoPasswordGenerated = true;
+        } else if (
+          password.length < 8 ||
+          !/[a-zA-Z]/.test(password) ||
+          !/[0-9]/.test(password)
+        ) {
+          skippedInvalid += 1;
+          continue;
+        }
+
+        const mustChangeRaw = String(rawMustChange ?? '')
+          .trim()
+          .toLowerCase();
+        const mustChangePassword =
+          mustChangeRaw === 'tidak' ||
+          mustChangeRaw === 'no' ||
+          mustChangeRaw === 'false' ||
+          mustChangeRaw === '0'
+            ? false
+            : true;
+
+        parsedRows.push({
+          username,
+          displayName: displayName.slice(0, 120),
+          role: finalRole,
+          major,
+          className: (classNameStr || defaultClass).slice(0, 60),
+          nisnOrNip: nisnOrNip.slice(0, 40),
+          password,
+          active: true,
+          mustChangePassword,
+          hasExplicitRoleInFile: Boolean(explicitRole),
+          autoPasswordGenerated,
+        });
+      }
+
+      if (parsedRows.length === 0) {
+        throw new Error(
+          'Tidak ada baris valid yang dapat dibaca. Pastikan kolom Username_NISN_NIP dan Nama_Lengkap terisi (sandi min. 8 huruf & angka atau kosongkan).'
+        );
+      }
+
+      setExcelFileName(file.name);
+      setExcelPreviewRows(parsedRows);
+      setExcelSkippedInfo(skippedInvalid);
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal membaca file Excel.',
+      });
+    }
+  };
+
+  const handleExcelRoleSync = (nextRole: CloudRole, nextMode: 'fallback' | 'override') => {
+    setExcelDefaultRole(nextRole);
+    setExcelRoleInputText(formatRoleLabel(nextRole));
+    setExcelRoleMode(nextMode);
+    setExcelPreviewRows((prev) =>
+      prev.map((row) => ({
+        ...row,
+        role: nextMode === 'override' || !row.hasExplicitRoleInFile ? nextRole : row.role,
+      }))
+    );
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (excelPreviewRows.length === 0) return;
+    setNotice(null);
+    setIsImporting(true);
+    try {
+      const payload: ImportManagedUserInput[] = excelPreviewRows.map((row) => ({
+        username: row.username,
+        displayName: row.displayName,
+        role: row.role,
+        major: row.major,
+        className: row.className,
+        nisnOrNip: row.nisnOrNip,
+        password: row.password,
+        active: true,
+        mustChangePassword: row.mustChangePassword,
+      }));
+      const result = await importManagedUsersAdmin(payload);
+      setManagedUsers(result.users);
+      if (result.persistence) {
+        setPersistenceInfo(result.persistence);
+      }
+      const totalSkipped = result.skippedCount + excelSkippedInfo;
+      setNotice({
+        type: 'success',
+        text: `Impor Excel selesai: ${result.importedCount} akun berhasil ditambahkan${
+          totalSkipped > 0 ? `, ${totalSkipped} dilewati (username sudah terdaftar/tidak valid)` : ''
+        }.`,
+      });
+      setExcelPreviewRows([]);
+      setExcelFileName(null);
+      setExcelSkippedInfo(0);
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal mengimpor akun dari Excel.',
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full flex flex-col max-h-[92vh] overflow-hidden">
@@ -828,7 +1186,26 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => setShowExportPanel((prev) => !prev)}
+                  onClick={() => {
+                    setShowExcelImportPanel((prev) => !prev);
+                    setShowExportPanel(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                    showExcelImportPanel
+                      ? 'border-emerald-300 bg-emerald-50 text-[#047857]'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#059669]" />
+                  <span>Template &amp; Impor Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportPanel((prev) => !prev);
+                    setShowExcelImportPanel(false);
+                  }}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
                     showExportPanel
                       ? 'border-emerald-300 bg-emerald-50 text-[#047857]'
@@ -960,24 +1337,73 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                     </div>
 
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Role *</label>
-                      <select
-                        value={newRole}
-                        onChange={(e) => {
-                          const r = e.target.value as CloudRole;
-                          setNewRole(r);
-                          if (r !== 'Siswa' && newClassName === 'X TKJ 1') {
-                            setNewClassName(r === 'Admin' ? 'Admin IT' : `Staf ${r}`);
-                          }
-                        }}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-[#059669]"
-                      >
-                        {ROLES.map((r) => (
-                          <option key={r} value={r}>
-                            {r === 'Siswa' ? 'Murid' : r}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block font-semibold text-slate-700">Role *</label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseManualRoleInput((prev) => !prev);
+                            setManualRoleText(formatRoleLabel(newRole));
+                          }}
+                          className="text-[11px] font-semibold text-[#047857] hover:underline cursor-pointer"
+                        >
+                          {useManualRoleInput ? 'Pilih Dropdown' : 'Ketik Role'}
+                        </button>
+                      </div>
+                      {useManualRoleInput ? (
+                        <>
+                          <input
+                            type="text"
+                            required
+                            list="admin-user-role-suggestions"
+                            value={manualRoleText}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setManualRoleText(val);
+                              const mapped = normalizeRoleInput(val);
+                              if (mapped) {
+                                setNewRole(mapped);
+                                if (mapped !== 'Siswa' && newClassName === 'X TKJ 1') {
+                                  setNewClassName(mapped === 'Admin' ? 'Admin IT' : `Staf ${mapped}`);
+                                }
+                              }
+                            }}
+                            placeholder="Murid / Guru / Wali Kelas / Kepala Sekolah / Admin"
+                            className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                          />
+                          <datalist id="admin-user-role-suggestions">
+                            <option value="Murid" />
+                            <option value="Guru" />
+                            <option value="Wali Kelas" />
+                            <option value="Kepala Sekolah" />
+                            <option value="Admin" />
+                          </datalist>
+                          {manualRoleText.trim().length > 0 && !normalizeRoleInput(manualRoleText) && (
+                            <p className="mt-1 text-[11px] font-medium text-amber-700">
+                              Gunakan role sekolah: Murid, Guru, Wali Kelas, Kepala Sekolah, atau Admin.
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <select
+                          value={newRole}
+                          onChange={(e) => {
+                            const r = e.target.value as CloudRole;
+                            setNewRole(r);
+                            setManualRoleText(formatRoleLabel(r));
+                            if (r !== 'Siswa' && newClassName === 'X TKJ 1') {
+                              setNewClassName(r === 'Admin' ? 'Admin IT' : `Staf ${r}`);
+                            }
+                          }}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                        >
+                          {ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {r === 'Siswa' ? 'Murid' : r}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
 
                     <div>
@@ -1101,6 +1527,247 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                     </button>
                   </div>
                 </form>
+              )}
+
+              {/* Excel Template & Bulk Import Panel */}
+              {showExcelImportPanel && (
+                <div className="p-4 sm:p-5 rounded-2xl border border-emerald-200 bg-emerald-50/45 space-y-4 text-xs">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <FileSpreadsheet className="w-4 h-4 text-[#059669]" />
+                        <span>Tambah Banyak User via Template Excel (.xlsx / .csv)</span>
+                      </h3>
+                      <p className="text-slate-600 mt-0.5">
+                        Unduh template Excel resmi, isi daftar akun (NISN/username, nama, kelas, dan role), lalu unggah untuk menambahkan user sekaligus.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowExcelImportPanel(false)}
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                      aria-label="Tutup panel impor Excel"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Step 1: Role Input & Download Template */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end bg-white p-3.5 rounded-xl border border-emerald-200/80">
+                    <div className="lg:col-span-5 space-y-1.5">
+                      <label className="block font-bold text-slate-800">
+                        Input Role Pengguna (Untuk Template / Impor Massal)
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          list="excel-role-options"
+                          value={excelRoleInputText}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setExcelRoleInputText(val);
+                            const mapped = normalizeRoleInput(val);
+                            if (mapped) {
+                              setExcelDefaultRole(mapped);
+                              setExcelPreviewRows((prev) =>
+                                prev.map((row) => ({
+                                  ...row,
+                                  role:
+                                    excelRoleMode === 'override' || !row.hasExplicitRoleInFile
+                                      ? mapped
+                                      : row.role,
+                                }))
+                              );
+                            }
+                          }}
+                          placeholder="Ketik / pilih: Murid, Guru, Wali Kelas..."
+                          className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 font-semibold focus:outline-none focus:ring-2 focus:ring-[#059669] focus:bg-white"
+                        />
+                        <datalist id="excel-role-options">
+                          <option value="Murid" />
+                          <option value="Guru" />
+                          <option value="Wali Kelas" />
+                          <option value="Kepala Sekolah" />
+                          <option value="Admin" />
+                        </datalist>
+                        <select
+                          aria-label="Pilih role standar untuk impor Excel"
+                          value={excelDefaultRole}
+                          onChange={(e) =>
+                            handleExcelRoleSync(e.target.value as CloudRole, excelRoleMode)
+                          }
+                          className="px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                        >
+                          {ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {formatRoleLabel(r)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {excelRoleInputText.trim().length > 0 &&
+                        !normalizeRoleInput(excelRoleInputText) && (
+                          <p className="text-[11px] font-medium text-amber-700">
+                            Role valid: Murid, Guru, Wali Kelas, Kepala Sekolah, atau Admin.
+                          </p>
+                        )}
+                    </div>
+
+                    <div className="lg:col-span-4 space-y-1.5">
+                      <label className="block font-semibold text-slate-700">
+                        Aturan Kolom Role Saat Impor
+                      </label>
+                      <select
+                        value={excelRoleMode}
+                        onChange={(e) =>
+                          handleExcelRoleSync(
+                            excelDefaultRole,
+                            e.target.value as 'fallback' | 'override'
+                          )
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                      >
+                        <option value="fallback">
+                          Pakai Role di atas jika kolom Role Excel kosong
+                        </option>
+                        <option value="override">
+                          Tetapkan semua baris menjadi {formatRoleLabel(excelDefaultRole)}
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-3 flex flex-wrap lg:justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadExcelTemplate}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[#047857] font-bold cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Unduh Template Excel</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Upload Excel File */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <div className="text-slate-700">
+                      {excelFileName ? (
+                        <span>
+                          File terpilih: <strong className="text-slate-900">{excelFileName}</strong> ·{' '}
+                          <strong className="text-[#047857]">{excelPreviewRows.length} akun siap diimpor</strong>
+                          {excelSkippedInfo > 0 && (
+                            <span className="text-amber-700 ml-1.5">
+                              ({excelSkippedInfo} baris tidak lengkap dilewati)
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        <span>
+                          Mendukung format <strong>.xlsx</strong>, <strong>.xls</strong>, atau <strong>.csv</strong> (maks. 500 user per unggahan; kolom kata sandi kosong dibuatkan otomatis).
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        ref={excelFileRef}
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        onChange={(e) => void handleSelectExcelFile(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={isImporting}
+                        onClick={() => excelFileRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#059669]" />
+                        <span>{excelFileName ? 'Ganti File Excel' : 'Unggah File Excel'}</span>
+                      </button>
+
+                      {excelPreviewRows.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isImporting}
+                          onClick={() => void handleConfirmExcelImport()}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white font-bold cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>
+                            {isImporting
+                              ? 'Menyimpan...'
+                              : `Tambahkan ${excelPreviewRows.length} User`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Step 3: Excel Preview Table */}
+                  {excelPreviewRows.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="max-h-56 overflow-y-auto overflow-x-auto">
+                        <table className="w-full text-left text-[11px] border-collapse">
+                          <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 sticky top-0">
+                            <tr>
+                              <th className="py-2 px-3">Username</th>
+                              <th className="py-2 px-3">Nama Lengkap</th>
+                              <th className="py-2 px-3">Role</th>
+                              <th className="py-2 px-3">Kelas / Jurusan</th>
+                              <th className="py-2 px-3">Kata Sandi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {excelPreviewRows.slice(0, 50).map((row, idx) => (
+                              <tr key={`${row.username}-${idx}`} className="hover:bg-slate-50">
+                                <td className="py-1.5 px-3 font-mono text-slate-700">{row.username}</td>
+                                <td className="py-1.5 px-3 font-semibold text-slate-900">{row.displayName}</td>
+                                <td className="py-1.5 px-3">
+                                  <select
+                                    aria-label={`Ubah role untuk ${row.displayName}`}
+                                    value={row.role}
+                                    onChange={(e) => {
+                                      const nextRole = e.target.value as CloudRole;
+                                      setExcelPreviewRows((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, role: nextRole } : item
+                                        )
+                                      );
+                                    }}
+                                    className="px-2 py-1 rounded-lg border border-slate-200 bg-white font-semibold text-[#047857]"
+                                  >
+                                    {ROLES.map((r) => (
+                                      <option key={r} value={r}>
+                                        {formatRoleLabel(r)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </td>
+                                <td className="py-1.5 px-3 text-slate-600">
+                                  {row.className} · {row.major}
+                                </td>
+                                <td className="py-1.5 px-3 font-mono text-slate-700">
+                                  {row.password}
+                                  {row.autoPasswordGenerated && (
+                                    <span className="ml-1 text-[10px] text-emerald-700 font-sans">
+                                      (otomatis)
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {excelPreviewRows.length > 50 && (
+                        <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-500">
+                          Menampilkan 50 baris pertama dari total {excelPreviewRows.length} baris yang akan ditambahkan.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* Export & Share Credentials Panel */}
