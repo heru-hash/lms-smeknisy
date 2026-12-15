@@ -46,6 +46,7 @@ import {
   Pencil,
   Trash2,
   MoreHorizontal,
+  MoreVertical,
   HardDrive,
   ShieldCheck,
   RotateCcw,
@@ -57,7 +58,7 @@ import {
   AssignmentData,
   QuizData,
 } from './CreateAssignmentQuizModal';
-import { CreateClassModal, ClassItem } from './CreateClassModal';
+import { CreateClassModal, ClassItem, EditableClassData } from './CreateClassModal';
 import { PrincipalMonitoringView } from './PrincipalMonitoringView';
 import { TeamsChatView } from './TeamsChatView';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
@@ -71,6 +72,7 @@ import {
   createCloudClass,
   createCloudPost,
   createCloudTask,
+  deleteCloudClass,
   deleteCloudMaterial,
   deleteCloudPost,
   deleteCloudTask,
@@ -82,6 +84,7 @@ import {
   listPostsForCourse,
   saveCloudMaterial,
   toggleCloudPostLike,
+  updateCloudClass,
   updateCloudMaterial,
   updateCloudPostContent,
   validateDriveLinkViaApi,
@@ -511,6 +514,10 @@ export const MainViews: React.FC<MainViewsProps> = ({
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [isAddClassOpen, setIsAddClassOpen] = useState(false);
+  const [editingCourse, setEditingCourse] = useState<EditableClassData | null>(null);
+  const [openCourseMenuId, setOpenCourseMenuId] = useState<string | null>(null);
+  const [confirmDeleteCourseId, setConfirmDeleteCourseId] = useState<string | null>(null);
+  const [cloudClassIds, setCloudClassIds] = useState<Set<string>>(() => new Set());
 
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
   const [playerTitle, setPlayerTitle] = useState('Asesmen Kompetensi Kejuruan (AKM) CBT');
@@ -686,6 +693,17 @@ export const MainViews: React.FC<MainViewsProps> = ({
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [openMaterialMenuId]);
+
+  useEffect(() => {
+    if (openCourseMenuId === null) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('[data-course-menu]')) return;
+      setOpenCourseMenuId(null);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [openCourseMenuId]);
   const [editPostText, setEditPostText] = useState('');
   const [editPostTitle, setEditPostTitle] = useState('');
   const [confirmDeletePostId, setConfirmDeletePostId] = useState<number | string | null>(null);
@@ -783,6 +801,7 @@ export const MainViews: React.FC<MainViewsProps> = ({
             desc: c.description || `Ruang belajar ${c.className} dengan pengampu ${c.teacherName}.`,
           }));
           const cloudIds = new Set(mappedCourses.map((c) => c.id));
+          setCloudClassIds(cloudIds);
           setCourseList([...mappedCourses, ...INITIAL_COURSES.filter((c) => !cloudIds.has(c.id))]);
         }
         if (cloudTasks.length > 0) {
@@ -972,6 +991,7 @@ export const MainViews: React.FC<MainViewsProps> = ({
             desc: c.description || `Ruang belajar ${c.className} dengan pengampu ${c.teacherName}.`,
           }));
           const cloudIds = new Set(mappedCourses.map((c) => c.id));
+          setCloudClassIds(cloudIds);
           setCourseList([
             ...mappedCourses,
             ...INITIAL_COURSES.filter((c) => !cloudIds.has(c.id)),
@@ -1168,6 +1188,11 @@ export const MainViews: React.FC<MainViewsProps> = ({
     };
     setCourseList((prev) => [item, ...prev]);
     if (cloudUser && canManageClass) {
+      setCloudClassIds((prev) => {
+        const next = new Set(prev);
+        next.add(classId);
+        return next;
+      });
       void createCloudClass({
         id: classId,
         title: item.title,
@@ -1180,6 +1205,110 @@ export const MainViews: React.FC<MainViewsProps> = ({
       }).catch((err) => showToast(formatFirestoreErrorMessage(err), 'warning'));
     }
     showToast(`Kelas "${newClass.name}" berhasil ditambahkan.`);
+  };
+
+  const handleUpdateCourseFromModal = (updated: {
+    id: string;
+    name: string;
+    subject: string;
+    teacher: string;
+    department: string;
+    code: string;
+    members: number;
+    desc: string;
+  }) => {
+    setCourseList((prev) =>
+      prev.map((c) =>
+        c.id === updated.id
+          ? {
+              ...c,
+              title: updated.subject,
+              class: updated.name,
+              teacher: updated.teacher,
+              major: updated.department,
+              code: updated.code,
+              students: updated.members,
+              desc: updated.desc,
+            }
+          : c
+      )
+    );
+    setActiveCourse((prev) =>
+      prev && prev.id === updated.id
+        ? {
+            ...prev,
+            title: updated.subject,
+            class: updated.name,
+            teacher: updated.teacher,
+            major: updated.department,
+            code: updated.code,
+            students: updated.members,
+            desc: updated.desc,
+          }
+        : prev
+    );
+    if (cloudUser && canManageClass && cloudClassIds.has(updated.id)) {
+      void updateCloudClass(updated.id, {
+        title: updated.subject,
+        teacherName: updated.teacher,
+        className: updated.name,
+        major: updated.department,
+        joinCode: updated.code,
+        studentsCount: updated.members,
+        description: updated.desc,
+      }).catch((err) => showToast(formatFirestoreErrorMessage(err), 'warning'));
+    }
+    setEditingCourse(null);
+    showToast(`Kelas "${updated.name} · ${updated.subject}" berhasil diperbarui.`);
+  };
+
+  const handleDeleteCourse = (courseId: string) => {
+    const targetIdx = courseList.findIndex((c) => c.id === courseId);
+    const snapshot = targetIdx !== -1 ? courseList[targetIdx] : null;
+    const wasCloudClass = cloudClassIds.has(courseId);
+
+    setCourseList((prev) => prev.filter((c) => c.id !== courseId));
+    setConfirmDeleteCourseId(null);
+    setOpenCourseMenuId(null);
+    if (activeCourse?.id === courseId) {
+      setActiveCourse(null);
+    }
+
+    if (cloudUser && canManageClass && wasCloudClass) {
+      void deleteCloudClass(courseId).catch((err) =>
+        showToast(formatFirestoreErrorMessage(err), 'warning')
+      );
+    }
+
+    if (snapshot) {
+      registerDeletedItem({
+        category: 'Kelas & Mata Pelajaran',
+        label: `${snapshot.class} · ${snapshot.title}`,
+        detail: `Pengampu: ${snapshot.teacher}`,
+        restore: async () => {
+          setCourseList((prev) => {
+            if (prev.some((c) => c.id === snapshot.id)) return prev;
+            const next = [...prev];
+            next.splice(Math.min(Math.max(0, targetIdx), next.length), 0, snapshot);
+            return next;
+          });
+          if (cloudUser && canManageClass && wasCloudClass) {
+            await createCloudClass({
+              id: snapshot.id,
+              title: snapshot.title,
+              teacherName: snapshot.teacher,
+              className: snapshot.class,
+              major: snapshot.major,
+              joinCode: snapshot.code,
+              studentsCount: snapshot.students,
+              description: snapshot.desc,
+            });
+          }
+        },
+      });
+    } else {
+      showToast('Kelas berhasil dihapus.', 'info');
+    }
   };
 
   const handleCreatePost = (e: React.FormEvent) => {
@@ -3003,6 +3132,74 @@ export const MainViews: React.FC<MainViewsProps> = ({
                         <Video className="w-3.5 h-3.5" />
                         <span>Tatap Muka</span>
                       </button>
+
+                      {canManageClass && (
+                        confirmDeleteCourseId === activeCourse.id ? (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-950/90 border border-rose-400/50 text-white text-xs backdrop-blur-md">
+                            <span className="font-semibold">Hapus kelas?</span>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCourse(activeCourse.id)}
+                              className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                            >
+                              Ya
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCourseId(null)}
+                              className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="relative" data-course-menu>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenCourseMenuId((prev) =>
+                                  prev === `header-${activeCourse.id}` ? null : `header-${activeCourse.id}`
+                                )
+                              }
+                              aria-label={`Aksi untuk kelas ${activeCourse.class}`}
+                              aria-expanded={openCourseMenuId === `header-${activeCourse.id}`}
+                              title="Menu Aksi Kelas"
+                              className="p-2 rounded-xl bg-white/15 backdrop-blur-md hover:bg-white/25 text-white transition-colors cursor-pointer"
+                            >
+                              <MoreVertical className="w-4 h-4" />
+                            </button>
+
+                            {openCourseMenuId === `header-${activeCourse.id}` && (
+                              <div className="absolute right-0 top-full mt-1.5 z-30 w-44 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 text-xs text-slate-800">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenCourseMenuId(null);
+                                    setEditingCourse(activeCourse);
+                                    setIsAddClassOpen(true);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                                >
+                                  <Pencil className="w-4 h-4 shrink-0 text-[#059669]" />
+                                  <span>Edit Kelas</span>
+                                </button>
+                                <div className="my-1 border-t border-slate-100" />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenCourseMenuId(null);
+                                    setConfirmDeleteCourseId(activeCourse.id);
+                                  }}
+                                  className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4 shrink-0" />
+                                  <span>Hapus Kelas</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      )}
                     </div>
                   </div>
 
@@ -4405,6 +4602,18 @@ export const MainViews: React.FC<MainViewsProps> = ({
             }}
           />
           {renderWorkspaceModals()}
+          <CreateClassModal
+            isOpen={isAddClassOpen}
+            onClose={() => {
+              setIsAddClassOpen(false);
+              setEditingCourse(null);
+            }}
+            activeRole={activeRole}
+            onAddClass={handleAddCourseFromClass}
+            editingClass={editingCourse}
+            onUpdateClass={handleUpdateCourseFromModal}
+            existingClasses={[]}
+          />
         </div>
       );
     }
@@ -4422,6 +4631,16 @@ export const MainViews: React.FC<MainViewsProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {deletedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRecoveryModalOpen(true)}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[#047857] rounded-xl transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Pulihkan ({deletedItems.length})</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setDrivePickerTarget('profileBrowse')}
@@ -4442,7 +4661,10 @@ export const MainViews: React.FC<MainViewsProps> = ({
 
               <button
                 type="button"
-                onClick={() => setIsAddClassOpen(true)}
+                onClick={() => {
+                  setEditingCourse(null);
+                  setIsAddClassOpen(true);
+                }}
                 className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#059669] hover:bg-[#047857] text-white rounded-xl transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -4513,9 +4735,9 @@ export const MainViews: React.FC<MainViewsProps> = ({
             {filteredCourses.map((course) => (
               <div
                 key={course.id}
-                className="group bg-white rounded-2xl border border-slate-200 hover:border-emerald-300 overflow-hidden flex flex-col justify-between transition-all"
+                className="group relative bg-white rounded-2xl border border-slate-200 hover:border-emerald-300 flex flex-col justify-between transition-all"
               >
-                <div className="relative h-36 w-full overflow-hidden bg-slate-100">
+                <div className="relative h-36 w-full rounded-t-2xl overflow-hidden bg-slate-100">
                   <CourseCoverImage
                     major={course.major}
                     title={course.title}
@@ -4527,6 +4749,58 @@ export const MainViews: React.FC<MainViewsProps> = ({
                     <span className="tabular-nums text-slate-200">{course.students} Murid</span>
                   </div>
                 </div>
+
+                {canManageClass && (
+                  <div className="absolute top-3 right-3 z-20" data-course-menu>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteCourseId(null);
+                        setOpenCourseMenuId((prev) => (prev === course.id ? null : course.id));
+                      }}
+                      aria-label={`Menu aksi kelas ${course.class} ${course.title}`}
+                      aria-expanded={openCourseMenuId === course.id}
+                      title="Edit atau Hapus Kelas"
+                      className={`p-2 rounded-xl border shadow-xs backdrop-blur-md transition-colors cursor-pointer ${
+                        openCourseMenuId === course.id
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-white/90 hover:bg-white border-white/60 text-slate-700'
+                      }`}
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+
+                    {openCourseMenuId === course.id && (
+                      <div className="absolute right-0 top-full mt-1.5 z-30 w-44 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenCourseMenuId(null);
+                            setEditingCourse(course);
+                            setIsAddClassOpen(true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4 shrink-0 text-[#059669]" />
+                          <span>Edit Kelas</span>
+                        </button>
+                        <div className="my-1 border-t border-slate-100" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenCourseMenuId(null);
+                            setConfirmDeleteCourseId(course.id);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4 shrink-0" />
+                          <span>Hapus Kelas</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="p-5 flex-1 flex flex-col justify-between">
                   <div>
@@ -4542,18 +4816,42 @@ export const MainViews: React.FC<MainViewsProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-5 pt-3.5 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-xs text-slate-500 tabular-nums">
-                      {course.modules} Modul · {course.progress}%
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => openClassroom(course)}
-                      className="px-4 py-2 bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <span>Buka Kelas</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="mt-5 pt-3.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                    {confirmDeleteCourseId === course.id ? (
+                      <div className="w-full flex items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-xl px-3 py-1.5 text-xs">
+                        <span className="font-semibold text-rose-700">Hapus kelas ini?</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCourse(course.id)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                          >
+                            Ya, Hapus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCourseId(null)}
+                            className="px-2.5 py-1 rounded-lg bg-white text-slate-700 hover:bg-slate-100 font-semibold border border-slate-200 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {course.modules} Modul · {course.progress}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openClassroom(course)}
+                          className="px-4 py-2 bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>Buka Kelas</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4563,9 +4861,14 @@ export const MainViews: React.FC<MainViewsProps> = ({
 
         <CreateClassModal
           isOpen={isAddClassOpen}
-          onClose={() => setIsAddClassOpen(false)}
+          onClose={() => {
+            setIsAddClassOpen(false);
+            setEditingCourse(null);
+          }}
           activeRole={activeRole}
           onAddClass={handleAddCourseFromClass}
+          editingClass={editingCourse}
+          onUpdateClass={handleUpdateCourseFromModal}
           existingClasses={[]}
         />
         {renderDocumentViewerModal()}

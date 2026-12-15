@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Plus,
@@ -8,6 +8,7 @@ import {
   RefreshCw,
   ChevronDown,
   ChevronUp,
+  Save,
 } from 'lucide-react';
 import { UserRole } from './Navbar';
 import { postClassToSheets } from '../services/appsScriptSync';
@@ -32,12 +33,34 @@ export interface ClassItem {
   channels: ClassChannel[];
 }
 
+export interface EditableClassData {
+  id: string;
+  title: string;
+  teacher: string;
+  class: string;
+  major: string;
+  code: string;
+  students: number;
+  desc: string;
+}
+
 interface CreateClassModalProps {
   isOpen: boolean;
   onClose: () => void;
   activeRole: UserRole;
   onAddClass: (newClass: ClassItem) => void;
   existingClasses: ClassItem[];
+  editingClass?: EditableClassData | null;
+  onUpdateClass?: (updated: {
+    id: string;
+    name: string;
+    subject: string;
+    teacher: string;
+    department: string;
+    code: string;
+    members: number;
+    desc: string;
+  }) => void;
 }
 
 const COLOR_OPTIONS = [
@@ -121,12 +144,15 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
   activeRole,
   onAddClass,
   existingClasses,
+  editingClass = null,
+  onUpdateClass,
 }) => {
+  const isEditMode = Boolean(editingClass);
   const [activeTab, setActiveTab] = useState<'create' | 'join'>(
     activeRole === 'Siswa' ? 'join' : 'create'
   );
 
-  // Create form state
+  // Create / Edit form state
   const [majorCode, setMajorCode] = useState('TKJ');
   const [subject, setSubject] = useState(STANDARD_SMK_SUBJECTS[0]);
   const [isManualSubject, setIsManualSubject] = useState(false);
@@ -140,6 +166,7 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
   const [classCode, setClassCode] = useState(
     () => 'SMK-TKJ-' + Math.floor(1000 + Math.random() * 9000)
   );
+  const [classDesc, setClassDesc] = useState('');
   const [showExtra, setShowExtra] = useState(false);
 
   // Join form state
@@ -147,6 +174,47 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
   const [joinError, setJoinError] = useState('');
   const [createdSuccessClass, setCreatedSuccessClass] = useState<ClassItem | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCreatedSuccessClass(null);
+    setJoinCodeInput('');
+    setJoinError('');
+
+    if (editingClass) {
+      setActiveTab('create');
+      const matchedMajor =
+        SMKN1_SIDAYU_MAJORS.find((m) => m.code.toUpperCase() === editingClass.major.toUpperCase())
+          ?.code || 'TKJ';
+      setMajorCode(matchedMajor);
+      setClassName(editingClass.class);
+      setTeacherName(editingClass.teacher);
+      setMembersCount(editingClass.students);
+      setClassCode(editingClass.code);
+      setClassDesc(editingClass.desc);
+      if (STANDARD_SMK_SUBJECTS.includes(editingClass.title)) {
+        setIsManualSubject(false);
+        setSubject(editingClass.title);
+        setManualSubject('');
+      } else {
+        setIsManualSubject(true);
+        setManualSubject(editingClass.title);
+      }
+      setShowExtra(true);
+    } else {
+      setActiveTab(activeRole === 'Siswa' ? 'join' : 'create');
+      setMajorCode('TKJ');
+      setSubject(STANDARD_SMK_SUBJECTS[0]);
+      setIsManualSubject(false);
+      setManualSubject('');
+      setClassName('X TKJ 3');
+      setTeacherName(activeRole === 'Guru' ? 'Wahyu Wibowo, S.Pd.' : 'Guru Pengampu SMKN 1 Sidayu');
+      setMembersCount(36);
+      setClassCode('SMK-TKJ-' + Math.floor(1000 + Math.random() * 9000));
+      setClassDesc('');
+      setShowExtra(false);
+    }
+  }, [isOpen, editingClass, activeRole]);
 
   if (!isOpen) return null;
 
@@ -175,6 +243,23 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
     e.preventDefault();
     const resolvedSubject = isManualSubject ? manualSubject.trim() : subject.trim();
     if (!className.trim() || !resolvedSubject) return;
+
+    if (editingClass && onUpdateClass) {
+      onUpdateClass({
+        id: editingClass.id,
+        name: className.trim(),
+        subject: resolvedSubject,
+        teacher: teacherName.trim() || 'Guru Pengampu',
+        department: majorCode,
+        code: classCode.trim() || editingClass.code,
+        members: Number(membersCount) || 36,
+        desc:
+          classDesc.trim() ||
+          `Ruang belajar ${className.trim()} dengan pengampu ${teacherName.trim() || 'Guru Pengampu'}.`,
+      });
+      handleCloseReset();
+      return;
+    }
 
     const newClass: ClassItem = {
       id: `class-${Date.now()}`,
@@ -261,6 +346,8 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
             <h2 className="text-base font-bold text-slate-900">
               {createdSuccessClass
                 ? 'Kelas Siap Digunakan'
+                : isEditMode
+                ? 'Edit Data Kelas'
                 : activeTab === 'create'
                 ? 'Buat Kelas Baru'
                 : 'Gabung ke Kelas'}
@@ -322,31 +409,33 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
           </div>
         ) : (
           <div className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
-            {/* Segmented Switch */}
-            <div className="flex bg-slate-100 p-1 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setActiveTab('create')}
-                className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'create'
-                    ? 'bg-white text-[#047857] shadow-2xs'
-                    : 'text-slate-600'
-                }`}
-              >
-                Buat Kelas Baru
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('join')}
-                className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'join'
-                    ? 'bg-white text-[#047857] shadow-2xs'
-                    : 'text-slate-600'
-                }`}
-              >
-                Gabung dengan Kode
-              </button>
-            </div>
+            {/* Segmented Switch (Create/Join only) */}
+            {!isEditMode && (
+              <div className="flex bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('create')}
+                  className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'create'
+                      ? 'bg-white text-[#047857] shadow-2xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Buat Kelas Baru
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('join')}
+                  className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'join'
+                      ? 'bg-white text-[#047857] shadow-2xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Gabung dengan Kode
+                </button>
+              </div>
+            )}
 
             {activeTab === 'join' ? (
               <form onSubmit={handleJoinSubmit} className="space-y-4">
@@ -543,34 +632,51 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
                     {showExtra ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </button>
                   {showExtra && (
-                    <div className="p-3.5 grid grid-cols-2 gap-3 text-xs border-t border-slate-200">
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">
-                          Jumlah Murid
-                        </label>
-                        <input
-                          type="number"
-                          value={membersCount}
-                          onChange={(e) => setMembersCount(Number(e.target.value))}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-xl tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">Warna Kartu</label>
-                        <div className="flex items-center gap-2 pt-1">
-                          {COLOR_OPTIONS.map((c) => (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => setSelectedColor(c.id)}
-                              aria-label={c.name}
-                              className={`w-7 h-7 rounded-full ${c.preview} cursor-pointer ${
-                                selectedColor === c.id ? 'ring-2 ring-offset-2 ring-slate-800' : ''
-                              }`}
-                            />
-                          ))}
+                    <div className="p-3.5 space-y-3 text-xs border-t border-slate-200">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Jumlah Murid
+                          </label>
+                          <input
+                            type="number"
+                            value={membersCount}
+                            onChange={(e) => setMembersCount(Number(e.target.value))}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-xl tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Warna Kartu</label>
+                          <div className="flex items-center gap-2 pt-1">
+                            {COLOR_OPTIONS.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => setSelectedColor(c.id)}
+                                aria-label={c.name}
+                                className={`w-7 h-7 rounded-full ${c.preview} cursor-pointer ${
+                                  selectedColor === c.id ? 'ring-2 ring-offset-2 ring-slate-800' : ''
+                                }`}
+                              />
+                            ))}
+                          </div>
                         </div>
                       </div>
+
+                      {isEditMode && (
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Deskripsi Singkat Kelas
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={classDesc}
+                            onChange={(e) => setClassDesc(e.target.value)}
+                            placeholder="Ringkasan kompetensi atau materi kelas..."
+                            className="w-full px-3 py-2 border border-slate-300 rounded-xl resize-none"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -579,8 +685,17 @@ export const CreateClassModal: React.FC<CreateClassModalProps> = ({
                   type="submit"
                   className="w-full py-2.5 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Buat Kelas Sekarang</span>
+                  {isEditMode ? (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>Simpan Perubahan</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4" />
+                      <span>Buat Kelas Sekarang</span>
+                    </>
+                  )}
                 </button>
               </form>
             )}

@@ -718,6 +718,52 @@ export async function createCloudClass(input: {
   }
 }
 
+export async function updateCloudClass(
+  id: string,
+  updates: {
+    title: string;
+    teacherName: string;
+    className: string;
+    major: string;
+    joinCode: string;
+    studentsCount: number;
+    description: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser) return;
+  const safeId = sanitizeFirestoreId(id, 'cls');
+  const path = `classes/${safeId}`;
+  const payload = {
+    title: clampText(updates.title, 140, 'Kelas Baru'),
+    teacherName: clampText(updates.teacherName, 120, 'Guru SMKN 1 Sidayu'),
+    className: clampText(updates.className, 60, 'X TKJ 1'),
+    major: normalizeMajor(updates.major),
+    joinCode: clampText(updates.joinCode, 32, 'SMK-101'),
+    studentsCount: Math.max(0, Math.min(5000, Math.round(updates.studentsCount || 0))),
+    description: clampText(updates.description, 500, ''),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'classes', safeId), payload);
+    invalidateCacheByPrefix('classes:');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudClass(id: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const safeId = sanitizeFirestoreId(id, 'cls');
+  const path = `classes/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'classes', safeId));
+    invalidateCacheByPrefix('classes:');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function enrollInCloudClass(classId: string, studentName: string): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
